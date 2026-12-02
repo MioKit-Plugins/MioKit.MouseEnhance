@@ -215,9 +215,7 @@ internal sealed class WindowDragCore
                 return HookDisposition.Chain;
             }
 
-            if (button == MouseButtonKind.Right &&
-                _interaction.Phase != InteractionPhase.Active &&
-                !_settings.UseRightClickResize)
+            if (button == MouseButtonKind.Right && !_settings.UseRightClickResize)
             {
                 return EnterModifierPassthroughUnlocked(button, latchHold: false);
             }
@@ -378,6 +376,10 @@ internal sealed class WindowDragCore
     {
         if (!GrabWindowNative.TryGetWindowRect(hwnd, out var windowRect))
             return false;
+
+        // Switching the drag owner does not release the previous suppressed button down.
+        if (_interaction.Phase == InteractionPhase.Active && _interaction.Button != button)
+            MarkButtonUpForSwallow(_interaction.Button);
 
         _interaction.Phase = InteractionPhase.Active;
         _interaction.Action = action;

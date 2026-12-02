@@ -34,9 +34,13 @@ internal static class Program
                 Run("disable during active resize, re-enable before release", f => DisableDuringDrag(f, true)),
                 Run("disable while drag is pending", DisablePending),
                 Run("disable with a passed-through modifier", DisableWithPassedModifier),
-                Run("fresh click clears a missing old release while disabled", FreshClickAfterMissingRelease)
+                Run("fresh click clears a missing old release while disabled", FreshClickAfterMissingRelease),
+                Run("release modifier with two intercepted buttons", f => InterruptOverlap(f, disable: false)),
+                Run("disable with two intercepted buttons", f => InterruptOverlap(f, disable: true)),
+                Run("resize disabled: ordinary right click", f => RightResizeDisabled(f, duringMove: false)),
+                Run("resize disabled: ordinary right click during a move", f => RightResizeDisabled(f, duringMove: true))
             };
-            return results.All(passed => passed) ? 0 : 1;
+            return results.Concat(OverlapCases()).ToArray().All(passed => passed) ? 0 : 1;
         }
         finally
         {
@@ -116,6 +120,128 @@ internal static class Program
         f.OrdinaryClick(MouseKey.Left, start);
     }
 
+    private static IEnumerable<bool> OverlapCases()
+    {
+        foreach (var first in new[] { MouseKey.Left, MouseKey.Right })
+        foreach (var duringActive in new[] { false, true })
+        foreach (var releaseFirstDownFirst in new[] { false, true })
+        {
+            var second = Opposite(first);
+            var phase = duringActive ? "active" : "pending";
+            var firstUp = releaseFirstDownFirst ? first : second;
+            yield return Run($"{phase} overlap: {first} then {second} down, {firstUp} up first",
+                f => Overlap(f, first, duringActive, firstUp));
+        }
+    }
+
+    private static void Overlap(Fixture f, MouseKey first, bool duringActive, MouseKey firstUp)
+    {
+        var second = Opposite(first);
+        var start = duringActive ? f.StartActiveDrag(first).Start : f.StartPendingDrag(first);
+        var secondDown = duringActive ? f.PointFor(second) : start;
+        var beforeSecond = f.Bounds;
+        // A pending gesture keeps its owner. An eligible press during an active gesture switches the action.
+        Expect(duringActive ? Consumed : Pass, f.Service.HandleDown(Mouse(second, secondDown)), "second down");
+        Expect(beforeSecond, f.Bounds, "second down does not itself move or resize the window");
+
+        var owner = duringActive ? second : first;
+        var (lastPoint, moved) = f.AdvanceDrag(owner, duringActive ? secondDown : start);
+
+        void Release(MouseKey button)
+        {
+            // An old or ordinary release must not apply geometry or finalize the current action.
+            var upAt = button == owner ? lastPoint : new ScreenPoint(lastPoint.X + 123, lastPoint.Y + 123);
+            var result = button == first || duringActive ? Consumed : Pass;
+            Expect(result, f.Service.HandleUp(Mouse(button, upAt)), $"{button} up matches its own down");
+            Expect(moved, f.Bounds, $"{button} up introduces no other action");
+        }
+
+        Release(firstUp);
+        Expect(firstUp != owner, f.IsInteracting, "only the current owner can end the gesture");
+        Release(Opposite(firstUp));
+        Expect(false, f.IsInteracting, "both buttons released");
+        Expect(Pass, f.Service.HandleUp(Mouse(first, lastPoint)), "first up cannot be claimed twice");
+        Expect(Pass, f.Service.HandleUp(Mouse(second, lastPoint)), "second up cannot be claimed twice");
+        Expect(Consumed, f.Service.HandleKeyUp(Alt), "absorbed modifier up");
+        f.ExpectStopped(lastPoint, moved);
+        f.OrdinaryClick(first, lastPoint);
+        f.OrdinaryClick(second, lastPoint);
+    }
+
+    private static void InterruptOverlap(Fixture f, bool disable)
+    {
+        var first = disable ? MouseKey.Right : MouseKey.Left;
+        var second = Opposite(first);
+        f.StartActiveDrag(first);
+        var secondDown = f.PointFor(second);
+        Expect(Consumed, f.Service.HandleDown(Mouse(second, secondDown)), "second down switches the action");
+        var (lastPoint, moved) = f.AdvanceDrag(second, secondDown);
+
+        if (disable)
+        {
+            f.Toggle(false);
+            Expect(Consumed, f.Service.HandleKeyUp(Alt), "absorbed modifier up while disabled");
+        }
+        else
+        {
+            Expect(Consumed, f.Service.HandleKeyUp(Alt), "absorbed modifier up interrupts the gesture");
+        }
+
+        f.ExpectStopped(lastPoint, moved);
+        var firstUp = disable ? second : first;
+        foreach (var button in new[] { firstUp, Opposite(firstUp) })
+        {
+            Expect(Consumed, f.Service.HandleUp(Mouse(button, lastPoint)), $"{button} up after interruption");
+            Expect(Pass, f.Service.HandleUp(Mouse(button, lastPoint)), $"{button} up claimed only once");
+            f.OrdinaryClick(button, lastPoint);
+        }
+    }
+
+    private static void RightResizeDisabled(Fixture f, bool duringMove)
+    {
+        f.DisableRightResize();
+        f.Replay.AllowRightPassthrough = true;
+        var initial = f.Bounds;
+        var leftDown = duringMove ? f.StartActiveDrag(MouseKey.Left).Start : default;
+        if (!duringMove)
+            Expect(Consumed, f.Service.HandleKeyDown(Alt), "modifier down");
+
+        var rightDown = f.PointFor(MouseKey.Right);
+        var beforeRight = f.Bounds;
+        Expect(Consumed, f.Service.HandleDown(Mouse(MouseKey.Right, rightDown)), "physical right down replaced by replay");
+        Expect(1, f.Replay.RightPassthroughCount, "exactly one modifier + ordinary right down replay");
+        Expect(Pass, f.Service.HandleDown(Mouse(MouseKey.Right, rightDown, ModifierKeyInjector.ReplayTag)),
+            "tagged right down passes without starting another action");
+        Expect(beforeRight, f.Bounds, "right down does not resize");
+        Expect(Pass, f.Service.HandleUp(Mouse(MouseKey.Right, rightDown)), "physical right up pairs with replayed down");
+        Expect(duringMove, f.IsInteracting, "ordinary right click cannot start or finish a drag");
+
+        var lastPoint = rightDown;
+        if (duringMove)
+        {
+            // The existing left drag remains in charge, with its original anchor and size.
+            lastPoint = new(leftDown.X + 160, leftDown.Y + 160);
+            Expect(InputEventHandleResult.Handled, f.Service.HandleMove(Mouse(default, lastPoint)), "left drag continues");
+            Expect(MovedBy(initial, 160), f.Bounds, "only the original left move continues");
+            Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Left, lastPoint)), "left owner up");
+            Expect(MovedBy(initial, 160), f.Bounds, "left up does not resize or move again");
+        }
+        else
+        {
+            Expect(beforeRight, f.Bounds, "ordinary right click leaves the window unchanged");
+        }
+
+        Expect(Pass, f.Service.HandleKeyUp(Alt), "modifier up pairs with replayed down");
+        f.ExpectStopped(lastPoint, f.Bounds);
+        f.OrdinaryClick(MouseKey.Right, lastPoint);
+        Expect(1, f.Replay.RightPassthroughCount, "no extra replay");
+    }
+
+    private static MouseKey Opposite(MouseKey button) => button == MouseKey.Left ? MouseKey.Right : MouseKey.Left;
+
+    private static WindowRect MovedBy(WindowRect rect, int offset) => new(
+        rect.Left + offset, rect.Top + offset, rect.Right + offset, rect.Bottom + offset);
+
     private static bool Run(string name, Action<Fixture> test)
     {
         try
@@ -160,7 +286,7 @@ internal static class Program
             var hwnd = _window.Handle;
             var plugin = new MouseEnhancePlugin();
             var hook = new InertHook();
-            _core = new WindowDragCore(new NoReplay(), _ => hwnd, _ => false);
+            _core = new WindowDragCore(Replay, _ => hwnd, _ => false);
             Service = new MouseEnhanceService(plugin, _core, hook, hook,
                 new FindMouseController(new FindMouseSpotlight(), Log.Logger), new CursorWrapController(), Log.Logger);
             // Save/Load do not use the app picker or its owner window.
@@ -169,39 +295,61 @@ internal static class Program
         }
 
         public MouseEnhanceService Service { get; }
+        public ReplayProbe Replay { get; } = new();
+        public bool IsInteracting => _core.IsInteracting;
 
         public WindowRect Bounds => GrabWindowNative.TryGetWindowRect(_window.Handle, out var rect)
             ? rect : throw new InvalidOperationException("Fixture window bounds unavailable.");
 
+        public ScreenPoint PointFor(MouseKey button)
+        {
+            var rect = Bounds;
+            return button == MouseKey.Right
+                ? new ScreenPoint(rect.Right - 2, rect.Bottom - 2)
+                : new ScreenPoint(rect.Left + 80, rect.Top + 80);
+        }
+
+        public ScreenPoint StartPendingDrag(MouseKey button, InputEventHandleResult modifierDown = Consumed)
+        {
+            var initial = Bounds;
+            var start = PointFor(button);
+            Expect(modifierDown, Service.HandleKeyDown(Alt), "modifier down");
+            Expect(Consumed, Service.HandleDown(Mouse(button, start)), "first drag button down");
+            Expect(true, IsInteracting, "drag is armed");
+            Expect(initial, Bounds, "first down does not itself move or resize the window");
+            return start;
+        }
+
+        public (ScreenPoint Point, WindowRect Moved) AdvanceDrag(MouseKey button, ScreenPoint start)
+        {
+            var initial = Bounds;
+            var offset = Math.Max(40, Math.Max(GrabWindowNative.DragThresholdX, GrabWindowNative.DragThresholdY) + 1);
+            var point = new ScreenPoint(start.X + offset, start.Y + offset);
+            Expect(InputEventHandleResult.Handled, Service.HandleMove(Mouse(default, point)), "drag move");
+            var moved = Bounds;
+            Expect(true, IsInteracting, "drag is active");
+            if (button == MouseKey.Right)
+                Expect(initial with { Right = initial.Right + offset, Bottom = initial.Bottom + offset },
+                    moved, "fixture resizes at the bottom-right without moving");
+            else
+                Expect(MovedBy(initial, offset), moved, "fixture moves without resizing");
+            return (point, moved);
+        }
+
         public (ScreenPoint Start, WindowRect Moved) StartActiveDrag(MouseKey button,
             InputEventHandleResult modifierDown = Consumed)
         {
-            var initial = Bounds;
-            var start = button == MouseKey.Right
-                ? new ScreenPoint(initial.Right - 2, initial.Bottom - 2)
-                : new ScreenPoint(initial.Left + 80, initial.Top + 80);
-            var offset = Math.Max(40, Math.Max(GrabWindowNative.DragThresholdX, GrabWindowNative.DragThresholdY) + 1);
-            Expect(modifierDown, Service.HandleKeyDown(Alt), "modifier down");
-            Expect(Consumed, Service.HandleDown(Mouse(button, start)), "drag button down");
-            Expect(InputEventHandleResult.Handled,
-                Service.HandleMove(Mouse(default, new ScreenPoint(start.X + offset, start.Y + offset))),
-                "threshold-crossing move");
-            var moved = Bounds;
-            Expect(true, _core.IsInteracting, "drag is active");
-            if (button == MouseKey.Right)
-                Expect(true, moved.Width > initial.Width && moved.Height > initial.Height, "fixture actually resized");
-            else
-                Expect(initial with
-                {
-                    Left = initial.Left + offset, Top = initial.Top + offset,
-                    Right = initial.Right + offset, Bottom = initial.Bottom + offset
-                }, moved, "fixture actually moved");
-            return (start, moved);
+            var start = StartPendingDrag(button, modifierDown);
+            return (start, AdvanceDrag(button, start).Moved);
         }
 
         public void Toggle(bool enabled) =>
             Expect(enabled, _settings.Save("windowDragEnabled", enabled ? "true" : "false").WindowDragEnabled,
                 "settings toggle snapshot");
+
+        public void DisableRightResize() =>
+            Expect(false, _settings.Save("rightClickResizeEnabled", "false").RightClickResizeEnabled,
+                "right resize setting snapshot");
 
         public void AllowAltPassthrough() =>
             Expect(false, _settings.Save("preventAltWindowMenu", "false").PreventAltWindowMenu, "Alt setting snapshot");
@@ -224,12 +372,23 @@ internal static class Program
         public void Dispose() => _window.Dispose();
     }
 
-    private sealed class NoReplay : IModifierKeyInjector
+    private sealed class ReplayProbe : IModifierKeyInjector
     {
+        public bool AllowRightPassthrough { get; set; }
+        public int RightPassthroughCount { get; private set; }
+
         public bool TryReplayModifier(CapturedKey key, ModifierReplay replay) => throw Unexpected();
         public bool TryReplayClick(MouseButtonKind button, bool down) => throw Unexpected();
-        public bool TryReplayModifierThenClick(CapturedKey key, MouseButtonKind button) => throw Unexpected();
-        private static InvalidOperationException Unexpected() => new("Unexpected replay during drag interruption.");
+
+        public bool TryReplayModifierThenClick(CapturedKey key, MouseButtonKind button)
+        {
+            if (!AllowRightPassthrough || button != MouseButtonKind.Right || key.Vk != (uint)KeyCode.LMenu)
+                throw Unexpected();
+            RightPassthroughCount++;
+            return true; // Record the request only. Never inject anything into Windows.
+        }
+
+        private static InvalidOperationException Unexpected() => new("Unexpected modifier or click replay.");
     }
 
     private sealed class InertHook : IMouseHook, IKeyboardHook
