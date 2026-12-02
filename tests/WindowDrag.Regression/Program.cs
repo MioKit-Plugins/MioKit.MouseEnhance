@@ -14,6 +14,7 @@ internal static class Program
         InputEventHandleResult.Handled | InputEventHandleResult.SuppressEvent;
     private static readonly KeySet NoKeys = new(Array.Empty<KeyCode>());
     private static readonly KeyboardEventArgs Alt = new(NoKeys, KeyCode.LMenu, false);
+    private static readonly KeyboardEventArgs Win = new(NoKeys, KeyCode.LWin, false);
 
     [STAThread]
     private static int Main()
@@ -38,7 +39,15 @@ internal static class Program
                 Run("release modifier with two intercepted buttons", f => InterruptOverlap(f, disable: false)),
                 Run("disable with two intercepted buttons", f => InterruptOverlap(f, disable: true)),
                 Run("resize disabled: ordinary right click", f => RightResizeDisabled(f, duringMove: false)),
-                Run("resize disabled: ordinary right click during a move", f => RightResizeDisabled(f, duringMove: true))
+                Run("resize disabled: ordinary right click during a move", f => RightResizeDisabled(f, duringMove: true)),
+                Run("pending Alt-to-Win change preserves tap replay and release", PendingSwitchTap),
+                Run("new modifier cannot take over a pending gesture or activate on repeat", PendingSwitchWithOverlap),
+                Run("active Win-to-Alt change finishes old move but does not re-arm it", ActiveSwitch),
+                Run("idle old Alt with no drag keeps ordinary click after switch", IdleSwitch),
+                Run("active switch pairs passed-through Alt", f => SwitchAfterAltWasForwarded(f, replay: false)),
+                Run("active switch pairs replayed Alt", f => SwitchAfterAltWasForwarded(f, replay: true)),
+                Run("switch and disable/re-enable require a fresh modifier down", SwitchThroughDisable),
+                Run("switch and disable do not swallow already replayed Alt up", DisableAfterPendingReplay)
             };
             return results.Concat(OverlapCases()).ToArray().All(passed => passed) ? 0 : 1;
         }
@@ -237,6 +246,144 @@ internal static class Program
         Expect(1, f.Replay.RightPassthroughCount, "no extra replay");
     }
 
+    private static void PendingSwitchTap(Fixture f)
+    {
+        f.Replay.AllowPendingLeftClick = true;
+        var initial = f.Bounds;
+        var start = f.StartPendingDrag(MouseKey.Left);
+        f.SwitchModifier("win");
+        Expect(true, f.IsInteracting, "saving the next trigger leaves the old press pending");
+        Expect(Pass, f.Service.HandleKeyUp(Alt), "old Alt up follows its replayed down");
+        Expect("Alt down, Left down, Left up", string.Join(", ", f.Replay.PendingEvents),
+            "only the original pending click is replayed");
+        Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Left, start)), "old left up is claimed");
+        Expect(Pass, f.Service.HandleUp(Mouse(MouseKey.Left, start)), "old left up is claimed once");
+        f.ExpectStopped(start, initial);
+        VerifyFreshTrigger(f, Alt, Win);
+    }
+
+    private static void PendingSwitchWithOverlap(Fixture f)
+    {
+        var start = f.StartPendingDrag(MouseKey.Left);
+        f.SwitchModifier("win");
+        Expect(Pass, f.Service.HandleKeyDown(Win), "new Win down cannot replace the pending Alt gesture");
+        var (point, moved) = f.AdvanceDrag(MouseKey.Left, start);
+        Expect(Consumed, f.Service.HandleKeyUp(Alt), "old absorbed Alt up interrupts its own drag");
+        Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Left, point)), "old drag button up");
+        f.ExpectStopped(point, moved);
+
+        Expect(Pass, f.Service.HandleKeyDown(Win), "repeat of the already forwarded Win down");
+        f.OrdinaryClick(MouseKey.Left, point);
+        Expect(Pass, f.Service.HandleKeyUp(Win), "Win up pairs with its forwarded down");
+        VerifyFreshTrigger(f, Alt, Win);
+    }
+
+    private static void ActiveSwitch(Fixture f)
+    {
+        f.SwitchModifier("win");
+        var initial = f.Bounds;
+        var (start, moved) = f.StartActiveDrag(MouseKey.Left, key: Win);
+        f.SwitchModifier("alt");
+        Expect(true, f.IsInteracting, "active Win move survives saving Alt");
+        Expect(moved, f.Bounds, "saving does not move the window");
+        var last = new ScreenPoint(start.X + 160, start.Y + 160);
+        Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Left, last)), "old mouse up finishes the Win move");
+        Expect(MovedBy(initial, 160), f.Bounds, "old move kept its original anchor");
+        f.OrdinaryClick(MouseKey.Left, last);
+        Expect(Consumed, f.Service.HandleKeyUp(Win), "old absorbed Win up remains claimed");
+        Expect(Pass, f.Service.HandleKeyUp(Win), "old Win up is claimed once");
+        f.ExpectStopped(last, MovedBy(initial, 160));
+        VerifyFreshTrigger(f, Win, Alt);
+    }
+
+    private static void IdleSwitch(Fixture f)
+    {
+        f.Replay.AllowRightPassthrough = true;
+        var initial = f.Bounds;
+        var point = f.PointFor(MouseKey.Right);
+        Expect(Consumed, f.Service.HandleKeyDown(Alt), "old modifier initially absorbed");
+        f.SwitchModifier("win");
+
+        Expect(Consumed, f.Service.HandleDown(Mouse(MouseKey.Right, point)), "ordinary right down is replayed");
+        Expect(1, f.Replay.RightPassthroughCount, "unused old Alt is replayed with the ordinary click");
+        Expect(Pass, f.Service.HandleUp(Mouse(MouseKey.Right, point)), "right up follows replayed down");
+        Expect(Pass, f.Service.HandleKeyUp(Alt), "old Alt up follows replayed down");
+        f.ExpectStopped(point, initial);
+        VerifyFreshTrigger(f, Alt, Win);
+    }
+
+    private static void SwitchAfterAltWasForwarded(Fixture f, bool replay)
+    {
+        if (replay)
+            f.DisableRightResize();
+        else
+            f.AllowAltPassthrough();
+
+        var (start, moved) = f.StartActiveDrag(MouseKey.Left, modifierDown: replay ? Consumed : Pass);
+        if (replay)
+        {
+            f.Replay.AllowRightPassthrough = true;
+            Expect(Consumed, f.Service.HandleDown(Mouse(MouseKey.Right, start)), "right down is replaced by replay");
+            Expect(Pass, f.Service.HandleUp(Mouse(MouseKey.Right, start)), "right up pairs with replayed down");
+            Expect(1, f.Replay.RightPassthroughCount, "Alt was replayed once");
+        }
+
+        f.SwitchModifier("win");
+        Expect(Pass, f.Service.HandleKeyUp(Alt), "old Alt up follows the down visible to Windows");
+        Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Left, start)), "old left still pairs");
+        f.ExpectStopped(start, moved);
+        VerifyFreshTrigger(f, Alt, Win);
+    }
+
+    private static void SwitchThroughDisable(Fixture f)
+    {
+        f.SwitchModifier("win");
+        var start = f.StartPendingDrag(MouseKey.Left, key: Win);
+        var initial = f.Bounds;
+        f.SwitchModifier("alt");
+        f.Toggle(false);
+        f.ExpectStopped(start, initial);
+        Expect(Pass, f.Service.HandleKeyDown(Alt), "new Alt down is forwarded while disabled");
+        f.Toggle(true);
+        Expect(Consumed, f.Service.HandleKeyDown(Win), "old absorbed Win repeat is still claimed");
+        Expect(Consumed, f.Service.HandleKeyUp(Win), "old Win up remains claimed after re-enable");
+        Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Left, start)), "old left up stays paired");
+        Expect(Pass, f.Service.HandleKeyDown(Alt), "already forwarded Alt cannot activate on repeat after re-enable");
+        f.OrdinaryClick(MouseKey.Left, start);
+        Expect(Pass, f.Service.HandleKeyUp(Alt), "forwarded Alt up remains paired");
+        VerifyFreshTrigger(f, Win, Alt);
+    }
+
+    private static void DisableAfterPendingReplay(Fixture f)
+    {
+        f.Replay.AllowPendingLeftClick = true;
+        var start = f.StartPendingDrag(MouseKey.Left);
+        var initial = f.Bounds;
+        Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Left, start)), "pending left up is replaced by replay");
+        f.SwitchModifier("win");
+        f.Toggle(false);
+        f.Toggle(true);
+        Expect(Pass, f.Service.HandleKeyUp(Alt), "physical Alt up pairs even though the original down was absorbed");
+        Expect("Alt down, Left down, Left up", string.Join(", ", f.Replay.PendingEvents),
+            "switch and disable emit no extra replay");
+        f.ExpectStopped(start, initial);
+        VerifyFreshTrigger(f, Alt, Win);
+    }
+
+    private static void VerifyFreshTrigger(Fixture f, KeyboardEventArgs previous, KeyboardEventArgs next)
+    {
+        var start = f.PointFor(MouseKey.Left);
+        Expect(Pass, f.Service.HandleKeyDown(previous), "former modifier down is no longer captured");
+        f.OrdinaryClick(MouseKey.Left, start);
+        Expect(Pass, f.Service.HandleKeyUp(previous), "former modifier up is no longer captured");
+
+        start = f.StartPendingDrag(MouseKey.Left, key: next);
+        var (point, moved) = f.AdvanceDrag(MouseKey.Left, start);
+        Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Left, point)), "new modifier's drag button up");
+        Expect(Consumed, f.Service.HandleKeyUp(next), "new modifier's up");
+        f.ExpectStopped(point, moved);
+    }
+
     private static MouseKey Opposite(MouseKey button) => button == MouseKey.Left ? MouseKey.Right : MouseKey.Left;
 
     private static WindowRect MovedBy(WindowRect rect, int offset) => new(
@@ -309,11 +456,12 @@ internal static class Program
                 : new ScreenPoint(rect.Left + 80, rect.Top + 80);
         }
 
-        public ScreenPoint StartPendingDrag(MouseKey button, InputEventHandleResult modifierDown = Consumed)
+        public ScreenPoint StartPendingDrag(MouseKey button, InputEventHandleResult modifierDown = Consumed,
+            KeyboardEventArgs? key = null)
         {
             var initial = Bounds;
             var start = PointFor(button);
-            Expect(modifierDown, Service.HandleKeyDown(Alt), "modifier down");
+            Expect(modifierDown, Service.HandleKeyDown(key ?? Alt), "modifier down");
             Expect(Consumed, Service.HandleDown(Mouse(button, start)), "first drag button down");
             Expect(true, IsInteracting, "drag is armed");
             Expect(initial, Bounds, "first down does not itself move or resize the window");
@@ -337,15 +485,22 @@ internal static class Program
         }
 
         public (ScreenPoint Start, WindowRect Moved) StartActiveDrag(MouseKey button,
-            InputEventHandleResult modifierDown = Consumed)
+            InputEventHandleResult modifierDown = Consumed, KeyboardEventArgs? key = null)
         {
-            var start = StartPendingDrag(button, modifierDown);
+            var start = StartPendingDrag(button, modifierDown, key);
             return (start, AdvanceDrag(button, start).Moved);
         }
 
         public void Toggle(bool enabled) =>
             Expect(enabled, _settings.Save("windowDragEnabled", enabled ? "true" : "false").WindowDragEnabled,
                 "settings toggle snapshot");
+
+        public void SwitchModifier(string modifier)
+        {
+            Expect(modifier, _settings.Save("activationModifier", $"\"{modifier}\"").ActivationModifier,
+                "save reports new modifier");
+            Expect(modifier, _settings.Load().ActivationModifier, "reload reports saved modifier");
+        }
 
         public void DisableRightResize() =>
             Expect(false, _settings.Save("rightClickResizeEnabled", "false").RightClickResizeEnabled,
@@ -377,8 +532,24 @@ internal static class Program
         public bool AllowRightPassthrough { get; set; }
         public int RightPassthroughCount { get; private set; }
 
-        public bool TryReplayModifier(CapturedKey key, ModifierReplay replay) => throw Unexpected();
-        public bool TryReplayClick(MouseButtonKind button, bool down) => throw Unexpected();
+        public bool AllowPendingLeftClick { get; set; }
+        public List<string> PendingEvents { get; } = [];
+
+        public bool TryReplayModifier(CapturedKey key, ModifierReplay replay)
+        {
+            if (!AllowPendingLeftClick || key.Vk != (uint)KeyCode.LMenu || replay != ModifierReplay.DownOnly)
+                throw Unexpected();
+            PendingEvents.Add("Alt down");
+            return true;
+        }
+
+        public bool TryReplayClick(MouseButtonKind button, bool down)
+        {
+            if (!AllowPendingLeftClick || button != MouseButtonKind.Left)
+                throw Unexpected();
+            PendingEvents.Add(down ? "Left down" : "Left up");
+            return true;
+        }
 
         public bool TryReplayModifierThenClick(CapturedKey key, MouseButtonKind button)
         {

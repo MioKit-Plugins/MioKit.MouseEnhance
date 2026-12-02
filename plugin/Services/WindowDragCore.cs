@@ -17,6 +17,7 @@ internal sealed class WindowDragCore
     private readonly Func<int, bool> _isKeyDown;
     private readonly object _sync = new();
     private readonly bool[] _keyHeld = new bool[256];
+    private readonly HashSet<uint> _heldActivationKeys = new();
 
     private WindowDragSettings _settings = new() { Enabled = false };
     private readonly ModifierSession _modifierSession = new();
@@ -102,6 +103,7 @@ internal sealed class WindowDragCore
             ClearInputStateUnlocked();
             _swallowButtonUpMask = 0;
             _swallowModifierUps.Clear();
+            _heldActivationKeys.Clear();
         }
     }
 
@@ -120,6 +122,9 @@ internal sealed class WindowDragCore
 
         lock (_sync)
         {
+            // Track physical Alt/Win holds even while disabled or configured for the other key.
+            var repeatedActivationDown = IsActivationKey(vk) && !_heldActivationKeys.Add(vk);
+
             // A repeat must not forward a down whose matching up we still own.
             if (_swallowModifierUps.Contains(vk))
                 return HookDisposition.Swallow;
@@ -131,6 +136,10 @@ internal sealed class WindowDragCore
             {
                 return _modifierSession.Absorbed ? HookDisposition.Swallow : HookDisposition.Chain;
             }
+
+            // Do not adopt a forwarded hold or hand a live session to a newly configured key.
+            if (repeatedActivationDown || (HasModifierSession() && IsModifierKey(vk, _settings.ModifierKey)))
+                return HookDisposition.Chain;
 
             if (HasModifierSession() &&
                 !IsModifierKey(vk, _modifierSession.Modifier) &&
@@ -183,6 +192,8 @@ internal sealed class WindowDragCore
 
         lock (_sync)
         {
+            _heldActivationKeys.Remove(vk);
+
             if (_swallowModifierUps.Remove(vk))
                 return HookDisposition.Swallow;
 
@@ -213,6 +224,14 @@ internal sealed class WindowDragCore
             {
                 RecoverStaleInteractionUnlocked(button);
                 return HookDisposition.Chain;
+            }
+
+            // A gesture already in flight keeps its modifier, but the old hold cannot arm another one.
+            if (_interaction.Phase == InteractionPhase.Idle && _modifierSession.Modifier != _settings.ModifierKey)
+            {
+                return _modifierSession.Consumed
+                    ? HookDisposition.Chain
+                    : EnterModifierPassthroughUnlocked(button, latchHold: true);
             }
 
             if (button == MouseButtonKind.Right && !_settings.UseRightClickResize)
@@ -770,6 +789,9 @@ internal sealed class WindowDragCore
         MouseButtonKind.Right => 2u,
         _ => 0u
     };
+
+    private static bool IsActivationKey(uint vk) =>
+        IsModifierKey(vk, MouseEnhanceModifier.Alt) || IsModifierKey(vk, MouseEnhanceModifier.Win);
 
     private static bool IsModifierKey(uint vk, MouseEnhanceModifier modifier) => modifier switch
     {
