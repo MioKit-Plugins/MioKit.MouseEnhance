@@ -134,7 +134,20 @@ internal sealed class WindowDragCore
 
             if (HasModifierSession() && IsModifierKey(vk, _modifierSession.Modifier))
             {
-                return _modifierSession.Absorbed ? HookDisposition.Swallow : HookDisposition.Chain;
+                if (!_modifierSession.Absorbed)
+                    return HookDisposition.Chain;
+
+                if (vk != _modifierSession.Key.Vk)
+                {
+                    // A hold already passed through cannot be swallowed on repeat.
+                    if (repeatedActivationDown)
+                        return HookDisposition.Chain;
+
+                    // Preserve suppression for a fresh second side without giving it the drag.
+                    _swallowModifierUps.Add(vk);
+                }
+
+                return HookDisposition.Swallow;
             }
 
             // Do not adopt a forwarded hold or hand a live session to a newly configured key.
@@ -200,7 +213,7 @@ internal sealed class WindowDragCore
             if (!_settings.Enabled)
                 return HookDisposition.Chain;
 
-            if (HasModifierSession() && IsModifierKey(vk, _modifierSession.Modifier))
+            if (HasModifierSession() && vk == _modifierSession.Key.Vk)
                 return ReleaseModifierSessionUnlocked();
 
             TrackHeldNonModifierKey(vk, isDown: false);

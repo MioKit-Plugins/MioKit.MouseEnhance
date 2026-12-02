@@ -15,6 +15,8 @@ internal static class Program
     private static readonly KeySet NoKeys = new(Array.Empty<KeyCode>());
     private static readonly KeyboardEventArgs Alt = new(NoKeys, KeyCode.LMenu, false);
     private static readonly KeyboardEventArgs Win = new(NoKeys, KeyCode.LWin, false);
+    private static readonly KeyboardEventArgs RightAlt = new(NoKeys, KeyCode.RMenu, false);
+    private static readonly KeyboardEventArgs RightWin = new(NoKeys, KeyCode.RWin, false);
 
     [STAThread]
     private static int Main()
@@ -47,9 +49,14 @@ internal static class Program
                 Run("active switch pairs passed-through Alt", f => SwitchAfterAltWasForwarded(f, replay: false)),
                 Run("active switch pairs replayed Alt", f => SwitchAfterAltWasForwarded(f, replay: true)),
                 Run("switch and disable/re-enable require a fresh modifier down", SwitchThroughDisable),
-                Run("switch and disable do not swallow already replayed Alt up", DisableAfterPendingReplay)
+                Run("switch and disable do not swallow already replayed Alt up", DisableAfterPendingReplay),
+                Run("both Alt sides stay forwarded when Alt menu suppression is off",
+                    f => SameFamilyOverlap(f, Alt, RightAlt, ownerFirst: false, absorb: false)),
+                Run("disable pending drag keeps both intercepted Win releases paired", DisableWithBothSides),
+                Run("already forwarded left Win remains forwarded during a right Win drag", ForwardedSide),
+                Run("synthetic Ctrl + right Alt does not arm a drag", CtrlWithRightAlt)
             };
-            return results.Concat(OverlapCases()).ToArray().All(passed => passed) ? 0 : 1;
+            return results.Concat(OverlapCases()).Concat(ModifierOverlapCases()).ToArray().All(passed => passed) ? 0 : 1;
         }
         finally
         {
@@ -384,6 +391,131 @@ internal static class Program
         f.ExpectStopped(point, moved);
     }
 
+    private static IEnumerable<bool> ModifierOverlapCases()
+    {
+        foreach (var (left, right) in new[] { (Alt, RightAlt), (Win, RightWin) })
+        foreach (var (owner, other) in new[] { (left, right), (right, left) })
+        foreach (var ownerFirst in new[] { false, true })
+        {
+            var firstUp = ownerFirst ? owner : other;
+            yield return Run($"modifier overlap: {owner.CurrentKey} then {other.CurrentKey} down, {firstUp.CurrentKey} up first",
+                f => SameFamilyOverlap(f, owner, other, ownerFirst));
+        }
+    }
+
+    private static void SameFamilyOverlap(Fixture f, KeyboardEventArgs owner, KeyboardEventArgs other,
+        bool ownerFirst, bool absorb = true)
+    {
+        if (owner.CurrentKey is KeyCode.LWin or KeyCode.RWin)
+            f.SwitchModifier("win");
+        if (!absorb)
+            f.AllowAltPassthrough();
+
+        var expected = absorb ? Consumed : Pass;
+        var (start, moved) = f.StartActiveDrag(MouseKey.Left, modifierDown: expected, key: owner);
+        Expect(expected, f.Service.HandleKeyDown(owner), "owner repeat follows owner down");
+        Expect(expected, f.Service.HandleKeyDown(other), "other side down keeps the existing menu suppression policy");
+        Expect(expected, f.Service.HandleKeyDown(other), "other repeat follows its own down");
+
+        void ReleaseOwner()
+        {
+            Expect(expected, f.Service.HandleKeyUp(owner), "owner up follows its own down");
+            f.ExpectStopped(start, moved);
+            Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Left, start)), "the original mouse up remains paired");
+            f.OrdinaryClick(MouseKey.Left, start);
+        }
+
+        void ReleaseOther()
+        {
+            Expect(expected, f.Service.HandleKeyUp(other), "other up follows its own down");
+            Expect(Pass, f.Service.HandleKeyUp(other), "other up is never claimed twice");
+        }
+
+        if (ownerFirst)
+        {
+            ReleaseOwner();
+            Expect(expected, f.Service.HandleKeyDown(other), "other repeat does not change disposition after owner up");
+            f.OrdinaryClick(MouseKey.Left, start);
+            ReleaseOther();
+        }
+        else
+        {
+            ReleaseOther();
+            Expect(true, f.IsInteracting, "other side up cannot end the owner's drag");
+            Expect(moved, f.Bounds, "other side up cannot move the window");
+            Expect(expected, f.Service.HandleKeyDown(owner), "owner remains captured until its own up");
+            ReleaseOwner();
+        }
+
+        Expect(Pass, f.Service.HandleKeyUp(owner), "owner up is never claimed twice");
+        VerifyFreshSide(f, other, expected);
+    }
+
+    private static void DisableWithBothSides(Fixture f)
+    {
+        f.SwitchModifier("win");
+        var start = f.StartPendingDrag(MouseKey.Left, key: RightWin);
+        var initial = f.Bounds;
+        Expect(Consumed, f.Service.HandleKeyDown(Win), "secondary left Win down is intercepted");
+        f.Toggle(false);
+        f.ExpectStopped(start, initial);
+        Expect(Consumed, f.Service.HandleKeyDown(Win), "secondary repeat remains intercepted while disabled");
+        Expect(Consumed, f.Service.HandleKeyUp(Win), "secondary up remains paired while disabled");
+        Expect(Pass, f.Service.HandleKeyUp(Win), "secondary up is claimed only once");
+        f.Toggle(true);
+        Expect(Consumed, f.Service.HandleKeyDown(RightWin), "owner repeat remains intercepted after re-enable");
+        Expect(Consumed, f.Service.HandleKeyUp(RightWin), "owner up remains paired after re-enable");
+        Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Left, start)), "original pending mouse up is claimed");
+        f.OrdinaryClick(MouseKey.Left, start);
+        VerifyFreshSide(f, RightWin, Consumed);
+    }
+
+    private static void ForwardedSide(Fixture f)
+    {
+        f.SwitchModifier("win");
+        f.Toggle(false);
+        Expect(Pass, f.Service.HandleKeyDown(Win), "physical left Win down passed through before enable");
+        f.Toggle(true);
+        var (start, moved) = f.StartActiveDrag(MouseKey.Left, key: RightWin);
+        Expect(Pass, f.Service.HandleKeyDown(Win), "previously forwarded left Win repeat still passes");
+        Expect(Pass, f.Service.HandleKeyUp(Win), "previously forwarded left Win up still passes");
+        Expect(true, f.IsInteracting, "left Win up cannot release the right Win owner");
+        Expect(Consumed, f.Service.HandleKeyUp(RightWin), "right Win is the intercepted owner");
+        Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Left, start)), "mouse up pairs with captured drag");
+        f.ExpectStopped(start, moved);
+        VerifyFreshSide(f, Win, Consumed);
+    }
+
+    private static void CtrlWithRightAlt(Fixture f)
+    {
+        // Model only an observed left Ctrl transition and the native aggregate Ctrl-held query.
+        var leftCtrl = new KeyboardEventArgs(NoKeys, (KeyCode)0xA2, false);
+        var initial = f.Bounds;
+        var point = f.PointFor(MouseKey.Left);
+        Expect(Pass, f.Service.HandleKeyDown(leftCtrl), "left Ctrl down passes");
+        f.ControlHeld = true;
+        Expect(Pass, f.Service.HandleKeyDown(RightAlt), "right Alt down with Ctrl held passes");
+        Expect(Pass, f.Service.HandleKeyDown(RightAlt), "right Alt repeat passes");
+        Expect(Pass, f.Service.HandleDown(Mouse(MouseKey.Left, point)), "mouse down cannot arm a drag");
+        Expect(Pass, f.Service.HandleMove(Mouse(default, new ScreenPoint(point.X + 160, point.Y + 160))),
+            "large movement with Ctrl and right Alt does not drag");
+        Expect(Pass, f.Service.HandleUp(Mouse(MouseKey.Left, point)), "mouse up still passes");
+        Expect(Pass, f.Service.HandleKeyUp(RightAlt), "right Alt up passes");
+        f.ControlHeld = false;
+        Expect(Pass, f.Service.HandleKeyUp(leftCtrl), "left Ctrl up passes");
+        f.ExpectStopped(point, initial);
+        VerifyFreshSide(f, RightAlt, Consumed);
+    }
+
+    private static void VerifyFreshSide(Fixture f, KeyboardEventArgs key, InputEventHandleResult modifierDisposition)
+    {
+        var start = f.StartPendingDrag(MouseKey.Left, modifierDown: modifierDisposition, key: key);
+        var (last, moved) = f.AdvanceDrag(MouseKey.Left, start);
+        Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Left, last)), "fresh drag mouse up");
+        Expect(modifierDisposition, f.Service.HandleKeyUp(key), "fresh modifier up");
+        f.ExpectStopped(last, moved);
+    }
+
     private static MouseKey Opposite(MouseKey button) => button == MouseKey.Left ? MouseKey.Right : MouseKey.Left;
 
     private static WindowRect MovedBy(WindowRect rect, int offset) => new(
@@ -433,7 +565,7 @@ internal static class Program
             var hwnd = _window.Handle;
             var plugin = new MouseEnhancePlugin();
             var hook = new InertHook();
-            _core = new WindowDragCore(Replay, _ => hwnd, _ => false);
+            _core = new WindowDragCore(Replay, _ => hwnd, vk => vk == 0x11 && ControlHeld);
             Service = new MouseEnhanceService(plugin, _core, hook, hook,
                 new FindMouseController(new FindMouseSpotlight(), Log.Logger), new CursorWrapController(), Log.Logger);
             // Save/Load do not use the app picker or its owner window.
@@ -444,6 +576,7 @@ internal static class Program
         public MouseEnhanceService Service { get; }
         public ReplayProbe Replay { get; } = new();
         public bool IsInteracting => _core.IsInteracting;
+        public bool ControlHeld { get; set; }
 
         public WindowRect Bounds => GrabWindowNative.TryGetWindowRect(_window.Handle, out var rect)
             ? rect : throw new InvalidOperationException("Fixture window bounds unavailable.");
