@@ -4,12 +4,19 @@ using Serilog;
 
 namespace MouseEnhance.Services;
 
+internal interface IModifierKeyInjector
+{
+    bool TryReplayModifier(CapturedKey key, ModifierReplay replay);
+    bool TryReplayClick(MouseButtonKind button, bool down);
+    bool TryReplayModifierThenClick(CapturedKey key, MouseButtonKind button);
+}
+
 /// <summary>
 /// Replays absorbed modifier key / mouse click via SendInput.
 /// Adapted from Microsoft PowerToys MouseEnhance (MIT).
 /// Copyright (c) Microsoft Corporation.
 /// </summary>
-internal sealed class ModifierKeyInjector
+internal sealed class ModifierKeyInjector : IModifierKeyInjector
 {
     internal static readonly nuint ReplayTag = 0x47414D56; // "GAMV"
 

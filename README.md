@@ -80,6 +80,12 @@ dotnet run --project tests/DesktopIconHitTest.Regression -c Release
 
 测试在独立进程的原生 `SysListView32` 上验证图标、文字、空白、越界、失效窗口以及 MTA 线程上的 100 组连续命中测试，不操作真实桌面。宿主内仍需验证双击空白处隐藏/显示、双击图标正常打开，以及多显示器和 Explorer 重建后的行为。
 
+窗口拖动 Windows 回归通过真实设置保存和输入处理入口，使用隐藏的替身窗口与合成事件。不会注册全局钩子、注入输入或写入 MioKit 配置。
+
+```powershell
+dotnet run --project tests/WindowDrag.Regression -c Release
+```
+
 本地打包：
 
 ```powershell
