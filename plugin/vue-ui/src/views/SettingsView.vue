@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
-import { AppWindow, Crosshair, LocateFixed, MousePointer2, PanelsTopLeft, Repeat2, Volume2 } from 'lucide-vue-next';
+import { AppWindow, ArrowLeft, Check, ChevronRight, Crosshair, LocateFixed, Monitor, MousePointer2, PanelBottom, Repeat2, Volume2 } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import SettingsToggle from '@/components/SettingsToggle.vue';
 import CursorWrapPanel from '@/views/CursorWrapPanel.vue';
@@ -9,12 +9,17 @@ import { createSettingsApi, cursorWrapDefaults, findMouseDefaults, generalDefaul
 import { useBridgeService, useBridgeServiceEvent } from '@/composables/useDotnetBridge';
 import '@/settings.css';
 
-const sections = [
-  { id: 'drag', label: '窗口拖动', icon: AppWindow },
-  { id: 'volume', label: '滚轮音量', icon: Volume2 },
-  { id: 'desktop', label: '桌面与任务栏', icon: PanelsTopLeft },
-  { id: 'find-mouse', label: '寻找鼠标', icon: LocateFixed },
-  { id: 'cursor-wrap', label: '光标环绕', icon: Repeat2 },
+const groups = [
+  { name: '窗口与桌面', features: [
+    { field: 'windowDragEnabled', group: 'general', label: '窗口拖动', icon: AppWindow, page: 'drag' },
+    { field: 'volumeScrollEnabled', group: 'general', label: '滚轮调音量', icon: Volume2 },
+    { field: 'desktopIconsToggleEnabled', group: 'general', label: '桌面图标', hint: '双击桌面空白处，隐藏或显示图标', icon: Monitor },
+    { field: 'taskbarShowDesktopEnabled', group: 'general', label: '显示桌面', hint: '双击任务栏空白处，显示或还原桌面', icon: PanelBottom },
+  ] },
+  { name: '指针', features: [
+    { field: 'enabled', group: 'findMouse', label: '寻找鼠标', hint: '用聚光灯标出指针位置', icon: LocateFixed, page: 'find' },
+    { field: 'enabled', group: 'cursorWrap', label: '光标环绕', hint: '指针移出屏幕边缘时，从对侧出现', icon: Repeat2, page: 'wrap' },
+  ] },
 ];
 
 const exclusionFields = [
@@ -29,7 +34,10 @@ const committed = { general: { ...generalDefaults }, findMouse: { ...findMouseDe
 const pending = { general: new Map(), findMouse: new Map(), cursorWrap: new Map() };
 const cursorWrapService = useBridgeService('CursorWrapSettings');
 const drafts = reactive({ excludedApps: '', modifierExcludedApps: '' });
-const active = ref('drag');
+const active = ref('overview');
+const scroller = ref(null);
+let overviewScroll = 0;
+let feedbackTimer;
 const ready = ref(false);
 const loading = ref(false);
 const saving = ref(0);
@@ -45,46 +53,38 @@ const hasDrafts = computed(() => exclusionFields.some(({ field }) => drafts[fiel
 
 useBridgeServiceEvent(cursorWrapService, 'StateChanged', snapshot => accept('cursorWrap', snapshot));
 
-function activate(id, focus = false) {
-  const changed = active.value !== id;
-  if (changed && pickSession) {
-    void cancelPick();
+const canApply = computed(() => ready.value && hasDrafts.value && !applying.value && !picking.value);
+const modifier = computed(() => general.value.activationModifier === 'win' ? 'Win' : 'Alt');
+const features = groups.flatMap(group => group.features);
+const enabledCount = computed(() => features.filter(item => models[item.group][item.field]).length);
+
+function hint(item) {
+  if (item.field === 'windowDragEnabled') return modifier.value + ' + 左键拖动，移动窗口';
+  if (item.field === 'volumeScrollEnabled') return modifier.value + ' + 滚轮，调整系统音量';
+  if (item.group === 'cursorWrap' && models.cursorWrap.enabled) {
+    return models.cursorWrap.isActive ? '已激活，指针可从屏幕对侧出现' : '已暂停，可在详情中激活';
   }
-  active.value = id;
-  void nextTick(() => {
-    if (changed) window.scrollTo({ top: 0, left: 0 });
-    if (focus) document.getElementById('tab-' + id)?.focus();
-  });
+  return item.hint;
 }
 
-function navigateByKey(event) {
-  const index = sections.findIndex(section => section.id === active.value);
-  let next;
-  switch (event.key) {
-    case 'ArrowDown':
-    case 'ArrowRight':
-      next = (index + 1) % sections.length;
-      break;
-    case 'ArrowUp':
-    case 'ArrowLeft':
-      next = (index + sections.length - 1) % sections.length;
-      break;
-    case 'Home':
-      next = 0;
-      break;
-    case 'End':
-      next = sections.length - 1;
-      break;
-    default:
-      return;
-  }
-  event.preventDefault();
-  activate(sections[next].id, true);
+async function activate(page) {
+  const previous = active.value;
+  if (previous === 'overview') overviewScroll = scroller.value.scrollTop;
+  if (pickSession) void cancelPick();
+  active.value = page;
+  await nextTick();
+  scroller.value.scrollTop = page === 'overview' ? overviewScroll : 0;
+  const target = page === 'overview' ? document.getElementById('open-' + previous) : scroller.value.querySelector('h1');
+  target?.focus({ preventScroll: true });
 }
 
 function setStatus(message = '', error = false) {
+  clearTimeout(feedbackTimer);
   status.value = message;
   isError.value = error;
+  if (message && !error && !loading.value && !picking.value) {
+    feedbackTimer = setTimeout(() => { status.value = ''; }, 4000);
+  }
 }
 
 function accept(group, response) {
@@ -104,6 +104,7 @@ function sync(group) {
 }
 
 async function load() {
+  const retry = isError.value;
   loading.value = true;
   setStatus('正在读取设置…');
   try {
@@ -118,6 +119,10 @@ async function load() {
     }
     ready.value = true;
     setStatus();
+    if (retry) {
+      await nextTick();
+      if (document.activeElement === document.body) scroller.value.querySelector('[role="switch"]:enabled')?.focus();
+    }
   } catch (error) {
     setStatus(error.message || '无法读取设置。', true);
   } finally {
@@ -141,10 +146,10 @@ function save(group, field, value) {
     try {
       accept(group, await api[group].save(field, value));
       if (!isError.value) {
-        setStatus('已保存。');
+        setStatus(api.browser ? '已更新预览' : '已保存');
       }
     } catch (error) {
-      setStatus(error.message || '设置未保存。', true);
+      setStatus('设置未保存。' + (error.message || '请重试。'), true);
     } finally {
       if (pending[group].get(field) === ticket) {
         pending[group].delete(field);
@@ -159,7 +164,7 @@ function normalizeExclusion(text) {
 }
 
 async function applyExclusions() {
-  if (applying.value) return;
+  if (!canApply.value) return;
   applying.value = true;
   const snapshot = { ...drafts };
   setStatus();
@@ -252,6 +257,7 @@ async function previewNative() {
 function toggleCursorWrap() {
   return enqueue(async () => {
     accept('cursorWrap', await api.toggleCursorWrap());
+    setStatus(models.cursorWrap.isActive ? '已激活环绕' : '已暂停环绕');
   });
 }
 
@@ -261,6 +267,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  clearTimeout(feedbackTimer);
   window.removeEventListener('keydown', handleEscape);
   if (pickSession) void cancelPick();
 });
@@ -268,72 +275,49 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="settings-shell">
-    <aside class="settings-sidebar">
-      <p class="settings-brand"><MousePointer2 class="size-4" aria-hidden="true" /> 鼠标增强</p>
-      <div class="settings-tabs" role="tablist" aria-label="设置分类" @keydown="navigateByKey">
-        <button
-          v-for="section in sections"
-          :id="'tab-' + section.id"
-          :key="section.id"
-          type="button"
-          role="tab"
-          :aria-selected="active === section.id"
-          :aria-controls="'panel-' + section.id"
-          :tabindex="active === section.id ? 0 : -1"
-          @click="activate(section.id)"
-        >
-          <component :is="section.icon" class="size-4 shrink-0" aria-hidden="true" />
-          {{ section.label }}
-        </button>
+    <header class="app-bar">
+      <div class="bar-inner">
+        <p class="settings-brand"><MousePointer2 aria-hidden="true" />鼠标增强</p>
+        <span v-if="api.browser" class="preview-label" title="更改仅在当前页面生效">本地预览</span>
       </div>
-    </aside>
+    </header>
 
-    <main class="settings-content">
-      <section
-        :id="'panel-' + active"
-        role="tabpanel"
-        :aria-labelledby="'tab-' + active"
-        :aria-busy="loading"
-        class="settings-page"
-      >
-        <template v-if="active === 'drag' || active === 'volume'">
-          <header class="settings-heading">
-            <h1>{{ active === 'drag' ? '窗口拖动' : '滚轮音量' }}</h1>
-            <p v-if="active === 'drag'">按住修饰键，在窗口任意位置拖动或调整大小。</p>
-            <p v-else>按住修饰键滚动滚轮，即可调整系统音量。</p>
+    <main ref="scroller" class="settings-scroll">
+      <div class="settings-page">
+        <template v-if="active === 'overview'">
+          <header class="settings-heading overview-heading">
+            <h1>功能设置</h1>
+            <span class="count">{{ ready ? '已开启 ' + enabledCount + ' / ' + features.length : '等待读取' }}</span>
           </header>
-
-          <div class="settings-panel">
-            <SettingsToggle
-              v-if="active === 'drag'"
-              id="windowDragEnabled"
-              label="启用窗口拖动"
-              description="按住修饰键并用鼠标左键拖动窗口。"
-              :model-value="general.windowDragEnabled"
-              :disabled="!ready"
-              @update:model-value="save('general', 'windowDragEnabled', $event)"
-            />
-            <SettingsToggle
-              v-else
-              id="volumeScrollEnabled"
-              label="启用滚轮调音量"
-              description="按住修饰键时，滚轮调整音量。"
-              :model-value="general.volumeScrollEnabled"
-              :disabled="!ready"
-              @update:model-value="save('general', 'volumeScrollEnabled', $event)"
-            />
-
+          <section v-for="group in groups" :key="group.name" class="feature-group">
+            <h2>{{ group.name }}</h2>
+            <div class="settings-panel feature-list">
+              <SettingsToggle
+                v-for="item in group.features" :id="item.group + '-' + item.field" :key="item.field + item.group"
+                :label="item.label" :description="hint(item)" :model-value="models[item.group][item.field]"
+                :disabled="!ready" :known="ready" @update:model-value="save(item.group, item.field, $event)"
+              >
+                <template #icon><component :is="item.icon" aria-hidden="true" /></template>
+                <template v-if="item.page" #action>
+                  <button :id="'open-' + item.page" class="detail-link" type="button" :title="item.label + '设置'" :aria-label="item.label + '设置'" @click="activate(item.page)">
+                    <ChevronRight aria-hidden="true" />
+                  </button>
+                </template>
+              </SettingsToggle>
+            </div>
+          </section>
+          <div class="settings-panel shared-modifier">
             <fieldset class="setting-row setting-modifier" :disabled="!ready">
               <legend class="sr-only">修饰键</legend>
               <div>
-                <p class="control-label">修饰键</p>
-                <p class="control-hint">窗口拖动与滚轮音量共用。</p>
+                <p class="control-label">共用修饰键</p>
+                <p class="control-hint">用于窗口拖动和滚轮调音量。</p>
               </div>
               <div class="modifier-options">
                 <label v-for="choice in ['alt', 'win']" :key="choice">
                   <input
                     type="radio"
-                    :name="active + '-modifier'"
+                    name="activationModifier"
                     :value="choice"
                     :checked="general.activationModifier === choice"
                     @change="save('general', 'activationModifier', choice)"
@@ -342,116 +326,79 @@ onBeforeUnmount(() => {
                 </label>
               </div>
             </fieldset>
-
-            <template v-if="active === 'drag'">
-              <SettingsToggle
-                id="rightClickResizeEnabled"
-                label="右键调整大小"
-                description="按住修饰键并用右键拖动窗口边缘。"
-                :model-value="general.rightClickResizeEnabled"
-                :disabled="!ready"
-                @update:model-value="save('general', 'rightClickResizeEnabled', $event)"
-              />
-              <SettingsToggle
-                id="preventAltWindowMenu"
-                label="抑制 Alt 窗口菜单"
-                :model-value="general.preventAltWindowMenu"
-                :disabled="!ready"
-                @update:model-value="save('general', 'preventAltWindowMenu', $event)"
-              />
-            </template>
           </div>
+        </template>
 
-          <section v-if="active === 'drag'" class="exclusion-section" aria-labelledby="exclusion-title">
-            <h2 id="exclusion-title">排除列表</h2>
-            <div class="exclusion-grid">
-              <div v-for="{ field, label, description } in exclusionFields" :key="field" class="settings-panel exclusion-editor">
-                <label class="control-label" :for="field">{{ label }}</label>
-                <p :id="field + '-hint'" class="control-hint">{{ description }}</p>
-                <textarea
-                  :id="field"
-                  v-model="drafts[field]"
-                  :disabled="!ready"
-                  :aria-describedby="field + '-hint'"
-                  rows="3"
-                  spellcheck="false"
-                  placeholder="每行一个进程名或窗口标题关键字"
-                />
+        <template v-else>
+          <button class="back-link" type="button" @click="activate('overview')"><ArrowLeft aria-hidden="true" />全部功能</button>
+          <template v-if="active === 'drag'">
+            <header class="settings-heading"><h1 tabindex="-1">窗口拖动</h1></header>
+            <div class="settings-panel">
+              <SettingsToggle id="windowDragEnabled" label="启用窗口拖动" :description="modifier + ' + 左键拖动，移动窗口'"
+                :model-value="general.windowDragEnabled" :disabled="!ready" :known="ready"
+                @update:model-value="save('general', 'windowDragEnabled', $event)" />
+              <SettingsToggle id="rightClickResizeEnabled" label="右键调整大小" description="启用窗口拖动后，按住修饰键并用右键拖动即可缩放。"
+                :model-value="general.rightClickResizeEnabled" :disabled="!ready || !general.windowDragEnabled" :known="ready"
+                @update:model-value="save('general', 'rightClickResizeEnabled', $event)" />
+              <SettingsToggle id="preventAltWindowMenu" label="抑制 Alt 窗口菜单" description="启用窗口拖动且修饰键为 Alt 时可用。"
+                :model-value="general.preventAltWindowMenu" :disabled="!ready || !general.windowDragEnabled || modifier !== 'Alt'" :known="ready"
+                @update:model-value="save('general', 'preventAltWindowMenu', $event)" />
+            </div>
+            <details class="advanced">
+              <summary>排除规则</summary>
+              <p class="control-hint editor-note">{{ api.browser ? '每行一条。预览中请手动输入，宿主内可拖选窗口。' : '每行输入一条规则，或按住拖选按钮选择窗口。' }}</p>
+              <div class="exclusion-grid">
+                <div v-for="{ field, label, description } in exclusionFields" :key="field" class="settings-panel exclusion-editor">
+                  <label class="control-label" :for="field">{{ label }}</label>
+                  <p :id="field + '-hint'" class="control-hint">{{ description }}</p>
+                  <textarea
+                    :id="field"
+                    v-model="drafts[field]"
+                    :disabled="!ready"
+                    :aria-describedby="field + '-hint'"
+                    rows="3"
+                    spellcheck="false"
+                    placeholder="每行一个进程名或窗口标题关键字"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    :disabled="!ready || api.browser || picking !== null || applying"
+                    :aria-label="'拖选窗口添加到' + label"
+                    @pointerdown="beginPick($event, field)"
+                  >
+                    <Crosshair class="size-4" aria-hidden="true" />
+                    {{ picking === field ? '正在拖选…' : '按住拖选窗口' }}
+                  </Button>
+                </div>
+              </div>
+              <div class="exclusion-actions">
                 <Button
                   type="button"
-                  variant="outline"
-                  size="sm"
-                  :disabled="!ready || api.browser || picking !== null || applying"
-                  :aria-label="'拖选窗口添加到' + label"
-                  @pointerdown="beginPick($event, field)"
-                >
-                  <Crosshair class="size-4" aria-hidden="true" />
-                  {{ picking === field ? '正在拖选…' : '按住拖选窗口' }}
-                </Button>
+                  :aria-disabled="!canApply"
+                  @click="applyExclusions"
+                >{{ applying ? '正在应用…' : '应用排除列表' }}</Button>
+                <span :class="{ invisible: !hasDrafts || applying }" class="control-hint">有未应用的更改</span>
               </div>
-            </div>
-            <div class="exclusion-actions">
-              <Button
-                type="button"
-                :disabled="!ready || !hasDrafts || applying || picking !== null"
-                @click="applyExclusions"
-              >{{ applying ? '正在应用…' : '应用排除列表' }}</Button>
-              <span v-if="hasDrafts && !applying" class="control-hint">有未应用的更改</span>
-            </div>
-          </section>
+            </details>
+          </template>
+          <FindMousePanel v-else-if="active === 'find'" :settings="models.findMouse" :ready="ready" :browser="api.browser"
+            @save="(field, value) => save('findMouse', field, value)" @preview="previewNative" />
+          <CursorWrapPanel v-else :settings="models.cursorWrap" :ready="ready" :toggle-active="toggleCursorWrap"
+            @save="(field, value) => save('cursorWrap', field, value)" @error="message => setStatus(message, true)" />
         </template>
+      </div>
+    </main>
 
-        <template v-else-if="active === 'desktop'">
-          <header class="settings-heading">
-            <h1>桌面与任务栏</h1>
-            <p>设置桌面和任务栏上的双击操作。</p>
-          </header>
-          <div class="settings-panel">
-            <SettingsToggle
-              id="desktopIconsToggleEnabled"
-              label="双击桌面切换图标"
-              description="双击桌面空白处，隐藏或显示桌面图标。"
-              :model-value="general.desktopIconsToggleEnabled"
-              :disabled="!ready"
-              @update:model-value="save('general', 'desktopIconsToggleEnabled', $event)"
-            />
-            <SettingsToggle
-              id="taskbarShowDesktopEnabled"
-              label="双击任务栏显示桌面"
-              description="双击任务栏空白处，显示或还原桌面。"
-              :model-value="general.taskbarShowDesktopEnabled"
-              :disabled="!ready"
-              @update:model-value="save('general', 'taskbarShowDesktopEnabled', $event)"
-            />
-          </div>
-        </template>
-
-        <FindMousePanel
-          v-else-if="active === 'find-mouse'"
-          :settings="models.findMouse"
-          :ready="ready"
-          :browser="api.browser"
-          @save="(field, value) => save('findMouse', field, value)"
-          @preview="previewNative"
-        />
-
-        <CursorWrapPanel
-          v-else
-          :settings="models.cursorWrap"
-          :ready="ready"
-          :toggle-active="toggleCursorWrap"
-          @save="(field, value) => save('cursorWrap', field, value)"
-          @error="message => setStatus(message, true)"
-        />
-      </section>
-
-      <footer class="settings-status">
-        <p v-if="api.browser">浏览器预览 · 设置仅在当前页面生效</p>
-        <p role="status" :class="{ 'settings-error': isError }">
-          {{ saving && !isError ? '正在保存…' : status }}
+    <footer class="settings-status">
+      <div class="bar-inner">
+        <p role="status" aria-live="polite" aria-atomic="true" :class="{ 'settings-error': isError }" tabindex="0">
+          <Check v-if="status && !isError && !saving && !loading && !picking" aria-hidden="true" />
+          {{ saving && !isError ? '正在保存…' : status || (api.browser ? '预览更改仅在当前页面生效' : '开关更改自动保存') }}
         </p>
         <Button v-if="!ready && !loading" variant="outline" size="sm" @click="load">重新读取</Button>
-      </footer>
-    </main>
+      </div>
+    </footer>
   </div>
 </template>

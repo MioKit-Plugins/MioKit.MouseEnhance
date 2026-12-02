@@ -7,16 +7,19 @@ defineProps({
   description: { type: String, default: '' },
   modelValue: Boolean,
   disabled: Boolean,
+  known: { type: Boolean, default: true },
 });
 defineEmits(['update:modelValue']);
 </script>
 
 <template>
-  <div class="setting-row">
-    <div>
+  <div class="setting-row toggle-row" :class="{ 'has-icon': $slots.icon }">
+    <span v-if="$slots.icon" class="feature-icon"><slot name="icon" /></span>
+    <div class="row-label">
       <label :id="`${id}-label`" :for="id" class="control-label">{{ label }}</label>
       <p v-if="description" :id="`${id}-hint`" class="control-hint">{{ description }}</p>
     </div>
+    <span class="state-label" aria-hidden="true">{{ !known ? '待读取' : disabled ? (modelValue ? '已选' : '未选') : modelValue ? '已开启' : '已关闭' }}</span>
     <Switch
       :id="id"
       :model-value="modelValue"
@@ -25,5 +28,6 @@ defineEmits(['update:modelValue']);
       :disabled="disabled"
       @update:model-value="$emit('update:modelValue', $event)"
     />
+    <slot name="action" />
   </div>
 </template>

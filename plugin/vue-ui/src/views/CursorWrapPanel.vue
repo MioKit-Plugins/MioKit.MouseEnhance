@@ -27,7 +27,7 @@ async function toggleActivation() {
 
 <template>
   <header class="settings-heading">
-    <h1>光标环绕</h1>
+    <h1 tabindex="-1">光标环绕</h1>
     <p>让鼠标指针从屏幕的一侧移到对侧。</p>
   </header>
 
@@ -35,13 +35,15 @@ async function toggleActivation() {
     <SettingsToggle
       id="cursor-wrap-enabled"
       label="启用光标环绕"
+      description="开启后可暂停环绕，也可调整下方选项。"
+      :known="ready"
       :model-value="settings.enabled"
       :disabled="!ready"
       @update:model-value="emit('save', 'enabled', $event)"
     />
-    <div v-if="settings.enabled" class="setting-row">
-      <p class="control-label" aria-live="polite">{{ settings.isActive ? '已激活' : '待激活' }}</p>
-      <Button type="button" variant="outline" size="sm" :disabled="!ready || changingState" @click="toggleActivation">
+    <div class="setting-row">
+      <p class="control-label" aria-live="polite">{{ !ready ? '正在读取' : !settings.enabled ? '环绕已关闭' : settings.isActive ? '环绕已激活' : '环绕已暂停' }}</p>
+      <Button type="button" variant="outline" size="sm" :disabled="!ready || !settings.enabled" :aria-disabled="changingState || !ready || !settings.enabled" @click="toggleActivation">
         {{ settings.isActive ? '暂停环绕' : '激活环绕' }}
       </Button>
     </div>
@@ -52,6 +54,7 @@ async function toggleActivation() {
     <SettingsToggle
       id="cursor-wrap-auto-activate"
       label="启动时自动激活"
+      :known="ready"
       :model-value="settings.autoActivate"
       :disabled="!ready || !settings.enabled"
       @update:model-value="emit('save', 'autoActivate', $event)"
@@ -59,6 +62,7 @@ async function toggleActivation() {
     <SettingsToggle
       id="cursor-wrap-disable-dragging"
       label="拖动时禁用环绕"
+      :known="ready"
       :model-value="settings.disableWhileDragging"
       :disabled="!ready || !settings.enabled"
       @update:model-value="emit('save', 'disableWhileDragging', $event)"
@@ -94,6 +98,7 @@ async function toggleActivation() {
     <SettingsToggle
       id="cursor-wrap-disable-single-monitor"
       label="仅使用一个显示器时禁用环绕"
+      :known="ready"
       :model-value="settings.disableForSingleMonitor"
       :disabled="!ready || !settings.enabled"
       @update:model-value="emit('save', 'disableForSingleMonitor', $event)"
