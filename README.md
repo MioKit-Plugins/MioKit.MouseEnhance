@@ -94,4 +94,12 @@ dotnet run --project tests/WindowDrag.Regression -c Release
 
 输出：`artifacts/MioKit.MouseEnhance.<version>.nupkg`。推送 `v*` 标签后，GitHub Actions 会打包并挂到 GitHub Release。
 
+使用 Windows 和 .NET 10 SDK，在仓库根目录对**自己构建并信任**的本地包执行加载烟测（会执行包内插件代码）：
+
+```powershell
+dotnet run --project tests/PackageSmoke.Regression -c Release -- "artifacts/MioKit.MouseEnhance.0.0.1-beta.1.nupkg"
+```
+
+该命令检查设置页及其本地资源，执行包内注册入口，并通过 SDK 的内存设置桥修改、重读和恢复窗口拖动开关。不会启动 MioKit、WebView2 或全局钩子，也不使用真实设置存储。失败会返回非零退出码。需要把生成文件放到其他磁盘时，可在命令的 `--` 前加 `--artifacts-path <目录>`。
+
 几何 Overlay、Game Mode 抑制等后续能力说明见 [docs/future-overlay-and-game-mode.md](docs/future-overlay-and-game-mode.md)。
