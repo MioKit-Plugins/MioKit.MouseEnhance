@@ -15,6 +15,8 @@ internal static partial class Program
         KeepsRuntimeStateOnFailedSettingsChanges();
         RespectsActivationAndDragGuards();
         PreventsUnintendedMoves();
+        RebasesTheFirstSampleAfterTopologyChanges();
+        RetainsMovementForTheSameMonitorBounds();
         HandlesFailedAndSuccessfulPositioning();
         ResetsOnlyTheFindMouseShake();
     }
@@ -231,6 +233,43 @@ internal static partial class Program
         controller.Stop();
         Assert(!controller.TryExecuteMove(move, default, UnexpectedPositioning),
             "stopping discards pending positioning");
+    }
+
+    private static void RebasesTheFirstSampleAfterTopologyChanges()
+    {
+        var controller = StartController(new CursorWrapSettings());
+        var stale = RequireRightEdgeMove(controller);
+        CursorWrapMonitor[] nextLayout = [new(-20, -15, 120, 100), new(120, 50, 240, 180)];
+        controller.UpdateMonitors(nextLayout);
+
+        Assert(!controller.TryExecuteMove(stale, default, UnexpectedPositioning),
+            "a queued move from the old layout cannot execute");
+        Assert(controller.ObserveMove(new(119, 40), default) is null,
+            "the first sample on a newly exposed edge seeds tracking instead of reusing old coordinates");
+        Assert(controller.ObserveMove(new(117, 40), default) is null, "moving inward resets the edge approach");
+        Assert(controller.ObserveMove(new(119, 40), default)?.Target == new ScreenPoint(-20, 40),
+            "the next genuine approach wraps using the updated negative-coordinate layout");
+        Assert(controller.ObserveMove(new(117, 50), default) is null, "approach the first shared row");
+        Assert(controller.ObserveMove(new(119, 50), default) is null,
+            "the row covered by the offset display is not a wrap edge");
+        Assert(controller.ObserveMove(new(121, 50), default) is null, "crossing into the new neighbor is ordinary motion");
+    }
+
+    private static void RetainsMovementForTheSameMonitorBounds()
+    {
+        var controller = StartController(new CursorWrapSettings());
+        var offsetLeft = new CursorWrapMonitor(-170, -40, -20, 80);
+        controller.UpdateMonitors([Primary, offsetLeft]);
+
+        Assert(controller.ObserveMove(new(97, 40), default) is null, "seed movement on the main display");
+        controller.UpdateMonitors([offsetLeft, Primary]);
+        var pending = controller.ObserveMove(new(99, 40), default);
+        Assert(pending?.Target == new ScreenPoint(-170, 40),
+            "an order-only refresh preserves the approach and negative-coordinate target across a gap");
+
+        controller.UpdateMonitors([offsetLeft, Primary]);
+        Assert(controller.TryExecuteMove(pending!, default, (_, _, _, _) => true),
+            "an order-only refresh does not discard a queued wrap");
     }
 
     private static void HandlesFailedAndSuccessfulPositioning()

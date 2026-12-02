@@ -74,17 +74,20 @@ internal static class CursorWrapGeometry
         var horizontal = mode is CursorWrapMode.Both or CursorWrapMode.Horizontal;
         var vertical = mode is CursorWrapMode.Both or CursorWrapMode.Vertical;
 
-        if (horizontal && (!vertical || Math.Abs(dx) >= Math.Abs(dy)))
-        {
-            return TryGetAxisTarget(monitors, source, current, dx, horizontal: true, out target) ||
-                   (vertical && TryGetAxisTarget(monitors, source, current, dy, horizontal: false, out target));
-        }
+        if (!horizontal && !vertical)
+            return false;
 
-        return (vertical && TryGetAxisTarget(monitors, source, current, dy, horizontal: false, out target)) ||
-               (horizontal && TryGetAxisTarget(monitors, source, current, dx, horizontal: true, out target));
+        var horizontalFirst = horizontal && (!vertical || Math.Abs(dx) >= Math.Abs(dy));
+        var result = GetAxisTarget(monitors, source, current, horizontalFirst ? dx : dy, horizontalFirst, out target);
+        // A shared edge is a normal route to the adjacent display, not a reason to wrap perpendicularly.
+        if (result != AxisResult.None || !horizontal || !vertical)
+            return result == AxisResult.Wrap;
+
+        return GetAxisTarget(monitors, source, current, horizontalFirst ? dy : dx, !horizontalFirst, out target) ==
+               AxisResult.Wrap;
     }
 
-    private static bool TryGetAxisTarget(
+    private static AxisResult GetAxisTarget(
         ReadOnlySpan<CursorWrapMonitor> monitors,
         CursorWrapMonitor source,
         ScreenPoint current,
@@ -94,7 +97,7 @@ internal static class CursorWrapGeometry
     {
         target = default;
         if (delta == 0)
-            return false;
+            return AxisResult.None;
 
         var axis = horizontal ? current.X : current.Y;
         var across = horizontal ? current.Y : current.X;
@@ -103,7 +106,7 @@ internal static class CursorWrapGeometry
         var increasing = delta > 0;
         var edge = increasing ? end - 1 : start;
         if (increasing ? axis < edge : axis > edge)
-            return false;
+            return AxisResult.None;
 
         // At a diagonal overshoot, use the last reachable row or column of the source display.
         var acrossStart = horizontal ? source.Top : source.Left;
@@ -123,15 +126,22 @@ internal static class CursorWrapGeometry
 
             // An adjacent display at this specific row or column owns the next physical pixel.
             if (outsideEdge >= monitorStart && outsideEdge < monitorEnd)
-                return false;
+                return AxisResult.SharedEdge;
 
             opposite = increasing ? Math.Min(opposite, monitorStart) : Math.Max(opposite, monitorEnd - 1);
         }
 
         if (edge == opposite)
-            return false;
+            return AxisResult.None;
 
         target = horizontal ? new ScreenPoint(opposite, across) : new ScreenPoint(across, opposite);
-        return true;
+        return AxisResult.Wrap;
+    }
+
+    private enum AxisResult
+    {
+        None,
+        SharedEdge,
+        Wrap
     }
 }
