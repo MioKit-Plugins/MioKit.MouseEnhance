@@ -67,6 +67,7 @@ try {
     if (-not (Test-Path -LiteralPath $packagedManifestPath)) { throw "The nupkg root does not contain plugin.json." }
     if (-not (Test-Path -LiteralPath (Join-Path $inspectPath $manifest.assembly))) { throw "The nupkg root does not contain the entry assembly: $($manifest.assembly)" }
     if (-not (Test-Path -LiteralPath (Join-Path $inspectPath 'ui\dist\index.html'))) { throw "The nupkg does not contain the Vue settings page at ui/dist/index.html." }
+    if (-not (Test-Path -LiteralPath (Join-Path $inspectPath 'THIRD_PARTY_NOTICES.md') -PathType Leaf)) { throw "The nupkg does not contain THIRD_PARTY_NOTICES.md." }
     if ($manifest.icon -and -not (Test-Path -LiteralPath (Join-Path $inspectPath $manifest.icon))) { throw "The nupkg does not contain the resource declared by plugin.json: $($manifest.icon)" }
     foreach ($dll in $forbiddenDlls) {
         if (Get-ChildItem -LiteralPath $inspectPath -Recurse -File -Filter $dll) { throw "The nupkg must not contain host DLL: $dll" }

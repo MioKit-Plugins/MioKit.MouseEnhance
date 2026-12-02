@@ -7,6 +7,9 @@
     <RootNamespace>MouseEnhance</RootNamespace>
     <IsPackable>true</IsPackable>
     <IncludeBuildOutput>false</IncludeBuildOutput>
+    <!-- Release packages ship no symbols; avoid embedding the machine-local PDB path in the DLL. -->
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <DebugSymbols Condition="'$(Configuration)' == 'Release'">false</DebugSymbols>
     <!-- 插件程序集必须位于 nupkg 根目录，不是供消费项目引用的 lib 资产。 -->
     <NoWarn>$(NoWarn);NU5100;NU5128</NoWarn>
     <PackageId>$(MSBuildProjectName)</PackageId>
@@ -24,6 +27,7 @@
 
   <ItemGroup>
     <None Include="$(TargetPath)" Pack="true" PackagePath="" />
+    <None Include="..\THIRD_PARTY_NOTICES.md" Pack="true" PackagePath="THIRD_PARTY_NOTICES.md" />
     <None Update="plugin.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Pack>true</Pack>
