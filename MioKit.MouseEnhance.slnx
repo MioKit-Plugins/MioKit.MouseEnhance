@@ -8,5 +8,6 @@
   <Folder Name="/Publish/" />
   <Folder Name="/Tests/">
     <Project Path="tests/DesktopIconHitTest.Regression/DesktopIconHitTest.Regression.csproj" />
+    <Project Path="tests/WindowDrag.Regression/WindowDrag.Regression.csproj" />
   </Folder>
 </Solution>

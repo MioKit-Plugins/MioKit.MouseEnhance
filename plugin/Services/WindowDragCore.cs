@@ -12,29 +12,61 @@ internal sealed class WindowDragCore
 {
     private const long ThrottleIntervalMs = 16;
 
-    private readonly ModifierKeyInjector _injector;
+    private readonly IModifierKeyInjector _injector;
+    private readonly Func<ScreenPoint, nint> _resolveTargetWindow;
+    private readonly Func<int, bool> _isKeyDown;
     private readonly object _sync = new();
     private readonly bool[] _keyHeld = new bool[256];
+    private readonly HashSet<uint> _heldActivationKeys = new();
 
-    private WindowDragSettings _settings = new();
+    private WindowDragSettings _settings = new() { Enabled = false };
     private readonly ModifierSession _modifierSession = new();
     private readonly InteractionState _interaction = new();
     private int _heldNonModifierCount;
     private uint _swallowButtonUpMask;
-    private uint _swallowNextModifierUpVk;
+    private readonly HashSet<uint> _swallowModifierUps = new();
     private long _lastMoveTick;
 
     public WindowDragCore(ModifierKeyInjector injector)
+        : this(injector, point => GrabWindowNative.ResolveTargetWindow(point), GrabWindowNative.IsKeyDown)
+    {
+    }
+
+    internal WindowDragCore(IModifierKeyInjector injector, Func<ScreenPoint, nint> resolveTargetWindow, Func<int, bool> isKeyDown)
     {
         ArgumentNullException.ThrowIfNull(injector);
         _injector = injector;
+        _resolveTargetWindow = resolveTargetWindow;
+        _isKeyDown = isKeyDown;
     }
 
     public void UpdateSettings(WindowDragSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
         lock (_sync)
+        {
+            if (_settings.Enabled && !settings.Enabled)
+            {
+                // Down events already suppressed still own their matching physical releases.
+                if (_interaction.Phase != InteractionPhase.Idle)
+                    MarkButtonUpForSwallow(_interaction.Button);
+                if (_modifierSession.Absorbed && !_modifierSession.ReplayedDown)
+                    _swallowModifierUps.Add(_modifierSession.Key.Vk);
+
+                ClearInputStateUnlocked();
+            }
+
             _settings = CloneSettings(settings);
+        }
+    }
+
+    public bool IsEnabled
+    {
+        get
+        {
+            lock (_sync)
+                return _settings.Enabled;
+        }
     }
 
     public bool IsInteracting
@@ -68,13 +100,19 @@ internal sealed class WindowDragCore
     {
         lock (_sync)
         {
-            StopInteractionUnlocked();
-            _modifierSession.Reset();
+            ClearInputStateUnlocked();
             _swallowButtonUpMask = 0;
-            _swallowNextModifierUpVk = 0;
-            Array.Clear(_keyHeld);
-            _heldNonModifierCount = 0;
+            _swallowModifierUps.Clear();
+            _heldActivationKeys.Clear();
         }
+    }
+
+    private void ClearInputStateUnlocked()
+    {
+        StopInteractionUnlocked();
+        _modifierSession.Reset();
+        Array.Clear(_keyHeld);
+        _heldNonModifierCount = 0;
     }
 
     public HookDisposition HandleKeyDown(uint vk, uint scanCode, bool extended, bool isSimulator)
@@ -84,16 +122,37 @@ internal sealed class WindowDragCore
 
         lock (_sync)
         {
+            // Track physical Alt/Win holds even while disabled or configured for the other key.
+            var repeatedActivationDown = IsActivationKey(vk) && !_heldActivationKeys.Add(vk);
+
+            // A repeat must not forward a down whose matching up we still own.
+            if (_swallowModifierUps.Contains(vk))
+                return HookDisposition.Swallow;
+
             if (!_settings.Enabled)
                 return HookDisposition.Chain;
 
-            if (vk == _swallowNextModifierUpVk)
-                _swallowNextModifierUpVk = 0;
-
             if (HasModifierSession() && IsModifierKey(vk, _modifierSession.Modifier))
             {
-                return _modifierSession.Absorbed ? HookDisposition.Swallow : HookDisposition.Chain;
+                if (!_modifierSession.Absorbed)
+                    return HookDisposition.Chain;
+
+                if (vk != _modifierSession.Key.Vk)
+                {
+                    // A hold already passed through cannot be swallowed on repeat.
+                    if (repeatedActivationDown)
+                        return HookDisposition.Chain;
+
+                    // Preserve suppression for a fresh second side without giving it the drag.
+                    _swallowModifierUps.Add(vk);
+                }
+
+                return HookDisposition.Swallow;
             }
+
+            // Do not adopt a forwarded hold or hand a live session to a newly configured key.
+            if (repeatedActivationDown || (HasModifierSession() && IsModifierKey(vk, _settings.ModifierKey)))
+                return HookDisposition.Chain;
 
             if (HasModifierSession() &&
                 !IsModifierKey(vk, _modifierSession.Modifier) &&
@@ -146,13 +205,15 @@ internal sealed class WindowDragCore
 
         lock (_sync)
         {
-            if (vk == _swallowNextModifierUpVk)
-            {
-                _swallowNextModifierUpVk = 0;
-                return HookDisposition.Swallow;
-            }
+            _heldActivationKeys.Remove(vk);
 
-            if (HasModifierSession() && IsModifierKey(vk, _modifierSession.Modifier))
+            if (_swallowModifierUps.Remove(vk))
+                return HookDisposition.Swallow;
+
+            if (!_settings.Enabled)
+                return HookDisposition.Chain;
+
+            if (HasModifierSession() && vk == _modifierSession.Key.Vk)
                 return ReleaseModifierSessionUnlocked();
 
             TrackHeldNonModifierKey(vk, isDown: false);
@@ -167,10 +228,10 @@ internal sealed class WindowDragCore
 
         lock (_sync)
         {
+            ClearStaleSwallowedButtonUp(button);
+
             if (!_settings.Enabled)
                 return HookDisposition.Chain;
-
-            ClearStaleSwallowedButtonUp(button);
 
             if (!IsActivationModifierPressed())
             {
@@ -178,9 +239,15 @@ internal sealed class WindowDragCore
                 return HookDisposition.Chain;
             }
 
-            if (button == MouseButtonKind.Right &&
-                _interaction.Phase != InteractionPhase.Active &&
-                !_settings.UseRightClickResize)
+            // A gesture already in flight keeps its modifier, but the old hold cannot arm another one.
+            if (_interaction.Phase == InteractionPhase.Idle && _modifierSession.Modifier != _settings.ModifierKey)
+            {
+                return _modifierSession.Consumed
+                    ? HookDisposition.Chain
+                    : EnterModifierPassthroughUnlocked(button, latchHold: true);
+            }
+
+            if (button == MouseButtonKind.Right && !_settings.UseRightClickResize)
             {
                 return EnterModifierPassthroughUnlocked(button, latchHold: false);
             }
@@ -316,7 +383,7 @@ internal sealed class WindowDragCore
 
     private ActionTarget ResolveActionTarget(ScreenPoint point, InteractionAction action)
     {
-        var window = GrabWindowNative.ResolveTargetWindow(point);
+        var window = _resolveTargetWindow(point);
         if (window == 0)
             return default;
 
@@ -341,6 +408,10 @@ internal sealed class WindowDragCore
     {
         if (!GrabWindowNative.TryGetWindowRect(hwnd, out var windowRect))
             return false;
+
+        // Switching the drag owner does not release the previous suppressed button down.
+        if (_interaction.Phase == InteractionPhase.Active && _interaction.Button != button)
+            MarkButtonUpForSwallow(_interaction.Button);
 
         _interaction.Phase = InteractionPhase.Active;
         _interaction.Action = action;
@@ -594,6 +665,7 @@ internal sealed class WindowDragCore
         }
         else if (wasDragging)
         {
+            MarkButtonUpForSwallow(_interaction.Button);
             StopInteractionUnlocked();
         }
 
@@ -657,14 +729,14 @@ internal sealed class WindowDragCore
         return modifier switch
         {
             MouseEnhanceModifier.Alt =>
-                GrabWindowNative.IsKeyDown(vkControl) ||
-                GrabWindowNative.IsKeyDown(vkShift) ||
-                GrabWindowNative.IsKeyDown(vkLWin) ||
-                GrabWindowNative.IsKeyDown(vkRWin),
+                _isKeyDown(vkControl) ||
+                _isKeyDown(vkShift) ||
+                _isKeyDown(vkLWin) ||
+                _isKeyDown(vkRWin),
             MouseEnhanceModifier.Win =>
-                GrabWindowNative.IsKeyDown(vkControl) ||
-                GrabWindowNative.IsKeyDown(vkShift) ||
-                GrabWindowNative.IsKeyDown(vkMenu),
+                _isKeyDown(vkControl) ||
+                _isKeyDown(vkShift) ||
+                _isKeyDown(vkMenu),
             _ => false
         };
     }
@@ -730,6 +802,9 @@ internal sealed class WindowDragCore
         MouseButtonKind.Right => 2u,
         _ => 0u
     };
+
+    private static bool IsActivationKey(uint vk) =>
+        IsModifierKey(vk, MouseEnhanceModifier.Alt) || IsModifierKey(vk, MouseEnhanceModifier.Win);
 
     private static bool IsModifierKey(uint vk, MouseEnhanceModifier modifier) => modifier switch
     {

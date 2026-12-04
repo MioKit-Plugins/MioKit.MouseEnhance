@@ -14,6 +14,7 @@ internal static partial class Program
         WrapsAcrossGapsToTheFarthestMonitor();
         HandlesMissingAndDegenerateMonitors();
         RunControllerCases();
+        LeavesSharedCornersOpen();
         Console.WriteLine("PASS: CursorWrap headless regression cases.");
     }
 
@@ -106,6 +107,22 @@ internal static partial class Program
             new(0, 50), "an attempted move into a gap uses the previous display's exposed edge");
         AssertTarget([Primary], new(97, 97), new(120, 102), CursorWrapMode.Both,
             new(0, 99), "a diagonal overshoot clamps to the display's final row");
+    }
+
+    private static void LeavesSharedCornersOpen()
+    {
+        CursorWrapMonitor[] horizontal = [new(-160, -50, 0, 60), new(0, 0, 100, 120)];
+        CursorWrapMonitor[] vertical = [new(-50, -160, 60, 0), new(0, 0, 120, 100)];
+
+        AssertNoTarget(horizontal, new(-4, 58), new(-1, 59), CursorWrapMode.Both,
+            "rightward diagonal at the final shared row must not fall back to a vertical wrap");
+        AssertNoTarget(horizontal, new(-1, 59), new(1, 60), CursorWrapMode.Both,
+            "the next rightward diagonal enters the lower-offset monitor normally");
+        AssertNoTarget(vertical, new(58, -4), new(59, -1), CursorWrapMode.Both,
+            "downward diagonal at the final shared column must not fall back to a horizontal wrap");
+
+        AssertTarget([Primary], new(95, 98), new(98, 99), CursorWrapMode.Both,
+            new(98, 0), "a dominant axis that has not reached an edge still permits the other axis");
     }
 
     private static void HandlesMissingAndDegenerateMonitors()

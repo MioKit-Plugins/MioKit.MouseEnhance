@@ -12,11 +12,17 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // Both processes exchange physical screen coordinates, including on scaled displays.
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         if (args.Contains("--fixture"))
         {
             RunFixture();
             return 0;
         }
+
+        DoubleClickCases.Run();
+        if (args.Contains("--double-click-only"))
+            return 0;
 
         using var fixture = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--fixture")
         {
@@ -73,7 +79,6 @@ internal static class Program
 
     private static void RunFixture()
     {
-        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         using var form = new Form
         {
             ShowInTaskbar = false,

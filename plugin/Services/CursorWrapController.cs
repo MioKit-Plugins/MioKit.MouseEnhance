@@ -140,8 +140,12 @@ internal sealed class CursorWrapController
     {
         lock (_sync)
         {
-            if (!_running || _monitors.AsSpan().SequenceEqual(monitors))
+            // Enumeration order is not a change in display bounds. Preserve the current approach and queued move.
+            if (!_running || _monitors.AsSpan().SequenceEqual(monitors) ||
+                (_monitors.Length == monitors.Length && _monitors.ToHashSet().SetEquals(monitors)))
+            {
                 return;
+            }
             _monitors = monitors;
             ResetMovement();
         }

@@ -10,6 +10,7 @@
     <NoWarn>$(NoWarn);CS0649</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../plugin/Services/Features/DoubleClickTracker.cs" Link="DoubleClickTracker.cs" />
     <Compile Include="../../plugin/Services/Features/DesktopIconHitTest.cs" Link="DesktopIconHitTest.cs" />
     <Compile Include="../../plugin/Models/MouseEnhanceTypes.cs" Link="MouseEnhanceTypes.cs" />
   </ItemGroup>

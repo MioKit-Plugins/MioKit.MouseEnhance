@@ -28,7 +28,6 @@ internal sealed class MouseEnhanceService :
     private readonly object _settingsSync = new();
     private readonly object _sync = new();
 
-    private bool _windowDragEnabled;
     private bool _volumeScrollEnabled;
     private bool _desktopIconsEnabled;
     private bool _taskbarShowDesktopEnabled;
@@ -72,26 +71,16 @@ internal sealed class MouseEnhanceService :
     public bool SupportWhere => true;
     public bool SupportDoubleClick => false;
 
-    public bool IsWindowDragEnabled
-    {
-        get
-        {
-            lock (_sync)
-                return _windowDragEnabled;
-        }
-    }
+    public bool IsWindowDragEnabled => _windowDrag.IsEnabled;
 
     public void EnableWindowDrag(bool persist = true)
     {
         lock (_settingsSync)
         {
-            lock (_sync)
-                _windowDragEnabled = true;
+            ReloadSettingsCore(windowDragEnabled: true);
 
             if (persist)
                 _plugin.SetWindowDragEnabled(true);
-
-            ReloadSettingsCore();
         }
 
         _logger.Information("Window drag enabled");
@@ -101,15 +90,10 @@ internal sealed class MouseEnhanceService :
     {
         lock (_settingsSync)
         {
-            lock (_sync)
-                _windowDragEnabled = false;
-
-            _windowDrag.Reset();
+            ReloadSettingsCore(windowDragEnabled: false);
 
             if (persist)
                 _plugin.SetWindowDragEnabled(false);
-
-            ReloadSettingsCore();
         }
 
         _logger.Information("Window drag disabled");
@@ -128,9 +112,9 @@ internal sealed class MouseEnhanceService :
             ReloadSettingsCore();
     }
 
-    private void ReloadSettingsCore()
+    private void ReloadSettingsCore(bool? windowDragEnabled = null)
     {
-        var windowDragOn = _plugin.GetWindowDragEnabled() != false;
+        var windowDragOn = windowDragEnabled ?? (_plugin.GetWindowDragEnabled() != false);
         var volumeOn = _plugin.GetVolumeScrollEnabled() != false;
         var desktopOn = _plugin.GetDesktopIconsToggleEnabled() == true;
         var taskbarOn = _plugin.GetTaskbarShowDesktopEnabled() == true;
@@ -138,7 +122,6 @@ internal sealed class MouseEnhanceService :
 
         lock (_sync)
         {
-            _windowDragEnabled = windowDragOn;
             _volumeScrollEnabled = volumeOn;
             _desktopIconsEnabled = desktopOn;
             _taskbarShowDesktopEnabled = taskbarOn;
@@ -226,7 +209,7 @@ internal sealed class MouseEnhanceService :
     public InputEventHandleResult HandleKeyDown(KeyboardEventArgs args)
     {
         _findMouse.ObserveKey(args, down: true);
-        if (args.IsSimulator || !IsWindowDragEnabled)
+        if (args.IsSimulator)
             return InputEventHandleResult.None;
 
         var vk = (uint)(int)args.CurrentKey;
@@ -237,7 +220,7 @@ internal sealed class MouseEnhanceService :
     public InputEventHandleResult HandleKeyUp(KeyboardEventArgs args)
     {
         _findMouse.ObserveKey(args, down: false);
-        if (args.IsSimulator || !IsWindowDragEnabled)
+        if (args.IsSimulator)
             return InputEventHandleResult.None;
 
         var disposition = _windowDrag.HandleKeyUp((uint)(int)args.CurrentKey, args.IsSimulator);
@@ -253,7 +236,7 @@ internal sealed class MouseEnhanceService :
         if (button == MouseButtonKind.Left && TryHandleDesktopOrTaskbarDoubleClick(point))
             return Consumed;
 
-        if (button == MouseButtonKind.None || !IsWindowDragEnabled)
+        if (button == MouseButtonKind.None)
             return InputEventHandleResult.None;
 
         return ToResult(_windowDrag.HandleMouseDown(button, point, args.ExtraInfo));
@@ -263,7 +246,7 @@ internal sealed class MouseEnhanceService :
     {
         _findMouse.ObserveButton(args, down: false);
         var button = ToButton(args.CurrentKey);
-        if (button == MouseButtonKind.None || !IsWindowDragEnabled)
+        if (button == MouseButtonKind.None)
             return InputEventHandleResult.None;
 
         var point = new ScreenPoint((int)args.Position.X, (int)args.Position.Y);
@@ -276,11 +259,9 @@ internal sealed class MouseEnhanceService :
             return InputEventHandleResult.None;
 
         _findMouse.ObserveMove(args);
-        var dragEnabled = IsWindowDragEnabled;
         var point = new ScreenPoint((int)args.Position.X, (int)args.Position.Y);
-        var windowDragActive = dragEnabled && _windowDrag.IsInteracting;
-        var result = dragEnabled
-            ? ToResult(_windowDrag.HandleMouseMove(point, args.ExtraInfo)) : InputEventHandleResult.None;
+        var windowDragActive = _windowDrag.IsInteracting;
+        var result = ToResult(_windowDrag.HandleMouseMove(point, args.ExtraInfo));
 
         if (_cursorWrap.IsActive && _mouseHook is IInputHookDispatcher dispatcher)
         {
@@ -307,7 +288,7 @@ internal sealed class MouseEnhanceService :
         {
             await dispatcher.DispatchAsync(() =>
             {
-                if (_cursorWrap.TryExecuteMove(move, ReadCursorWrapInput(IsWindowDragEnabled && _windowDrag.IsInteracting),
+                if (_cursorWrap.TryExecuteMove(move, ReadCursorWrapInput(_windowDrag.IsInteracting),
                         CursorWrapNative.TryMove))
                     _findMouse.ResetShake();
             }).ConfigureAwait(false);
