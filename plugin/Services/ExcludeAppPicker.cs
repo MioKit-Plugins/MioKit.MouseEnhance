@@ -1,6 +1,5 @@
 using Avalonia.Threading;
 using MouseEnhance.Models;
-using MouseEnhance.Views;
 
 namespace MouseEnhance.Services;
 
@@ -11,27 +10,33 @@ internal sealed class ExcludeAppPicker
     private nint _ownerHandle;
     private DispatcherTimer? _timer;
     private TaskCompletionSource<string?>? _completion;
-    private ExcludeAppPickerOverlay? _overlay;
+    private int _requestId;
+    private Action<string?>? _reportTarget;
     private ScreenPoint _origin;
     private int _buttonVirtualKey;
     private bool _hasDragged;
-    private nint _highlightedHandle;
-    private string? _highlightedProcess;
-    private WindowRect _highlightedBounds;
+    private nint _targetHandle;
+    private string? _targetProcess;
 
-    public Task<string?> PickAsync(Window owner) => Dispatcher.UIThread.CheckAccess()
-        ? BeginPick(owner)
-        : Dispatcher.UIThread.InvokeAsync(() => BeginPick(owner));
+    public Task<string?> PickAsync(Window owner, int requestId, Action<string?> reportTarget) => Dispatcher.UIThread.CheckAccess()
+        ? BeginPick(owner, requestId, reportTarget)
+        : Dispatcher.UIThread.InvokeAsync(() => BeginPick(owner, requestId, reportTarget));
 
-    public void Cancel()
+    public void Cancel(int? requestId = null)
     {
+        void CancelCurrent()
+        {
+            if (requestId is null || _requestId == requestId)
+                Complete(null);
+        }
+
         if (Dispatcher.UIThread.CheckAccess())
-            Complete(null);
+            CancelCurrent();
         else
-            Dispatcher.UIThread.Post(() => Complete(null));
+            Dispatcher.UIThread.Post(CancelCurrent);
     }
 
-    private Task<string?> BeginPick(Window owner)
+    private Task<string?> BeginPick(Window owner, int requestId, Action<string?> reportTarget)
     {
         var handle = owner.TryGetPlatformHandle()?.Handle ?? 0;
         var button = GrabWindowNative.PrimaryMouseButtonVirtualKey;
@@ -48,6 +53,8 @@ internal sealed class ExcludeAppPicker
         _hasDragged = false;
         var completion = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         _completion = completion;
+        _requestId = requestId;
+        _reportTarget = reportTarget;
         _owner.Closed += OnOwnerClosed;
         _timer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(16) };
         _timer.Tick += OnTick;
@@ -89,13 +96,13 @@ internal sealed class ExcludeAppPicker
         // In a remote session the drag feature prefers the foreground application, which
         // is the settings window during an exclusion pick. Here we need the window under the pointer.
         var handle = GrabWindowNative.ResolveTargetWindow(new ScreenPoint(x, y), preferRemoteForeground: false);
-        if (handle == 0 || handle == _ownerHandle || handle == _overlay?.TryGetPlatformHandle()?.Handle ||
+        if (handle == 0 || handle == _ownerHandle ||
             !GrabWindowNative.TryGetWindowRect(handle, out var bounds) || bounds.Width <= 0 || bounds.Height <= 0)
         {
             if (released)
                 Complete(null);
             else
-                HideHighlight();
+                SetTarget(0);
             return;
         }
 
@@ -106,45 +113,26 @@ internal sealed class ExcludeAppPicker
             return;
         }
 
-        if (_highlightedHandle == handle && _highlightedBounds == bounds)
-            return;
-
-        if (_highlightedHandle != handle)
-            _highlightedProcess = GrabWindowNative.GetProcessFileName(handle);
-        _highlightedHandle = handle;
-        _highlightedBounds = bounds;
-        if (string.IsNullOrWhiteSpace(_highlightedProcess))
-        {
-            _overlay?.Hide();
-            return;
-        }
-
-        if (_overlay is null)
-        {
-            _overlay = new ExcludeAppPickerOverlay();
-            _overlay.Closed += OnOverlayClosed;
-            WindowManager.SetOwnerId(_overlay, MouseEnhanceConst.PluginId);
-        }
-
-        _overlay.MoveTo(bounds.Left, bounds.Top, bounds.Width, bounds.Height, null, _highlightedProcess);
+        SetTarget(handle);
     }
 
-    private void HideHighlight()
+    private void SetTarget(nint handle)
     {
-        _highlightedHandle = 0;
-        _highlightedProcess = null;
-        _overlay?.Hide();
+        if (_targetHandle == handle)
+            return;
+
+        _targetHandle = handle;
+        var process = handle == 0 ? null : GrabWindowNative.GetProcessFileName(handle);
+        if (string.IsNullOrWhiteSpace(process))
+            process = null;
+        if (_targetProcess == process)
+            return;
+
+        _targetProcess = process;
+        _reportTarget!(process);
     }
 
     private void OnOwnerClosed(object? sender, EventArgs args) => Complete(null);
-
-    private void OnOverlayClosed(object? sender, EventArgs args)
-    {
-        if (sender is ExcludeAppPickerOverlay overlay)
-            overlay.Closed -= OnOverlayClosed;
-        _overlay = null;
-        Complete(null);
-    }
 
     private void Complete(string? process, Exception? error = null)
     {
@@ -159,22 +147,9 @@ internal sealed class ExcludeAppPicker
         _owner!.Closed -= OnOwnerClosed;
         _owner = null;
         _ownerHandle = 0;
-        _highlightedHandle = 0;
-        _highlightedProcess = null;
-        var overlay = _overlay;
-        _overlay = null;
-        try
-        {
-            if (overlay is not null)
-            {
-                overlay.Closed -= OnOverlayClosed;
-                overlay.Close();
-            }
-        }
-        catch (Exception closeError)
-        {
-            error ??= closeError;
-        }
+        _targetHandle = 0;
+        _targetProcess = null;
+        _reportTarget = null;
 
         if (error is null)
             completion.SetResult(process);

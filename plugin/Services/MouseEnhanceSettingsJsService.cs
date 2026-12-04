@@ -11,6 +11,8 @@ internal sealed class MouseEnhanceSettingsJsService(
     ExcludeAppPicker picker,
     Window owner)
 {
+    public event EventHandler<AppPickTarget>? PickTargetChanged;
+
     public MouseEnhanceSettingsSnapshot Load() => service.WithSettingsLock(ReadSnapshot);
 
     private MouseEnhanceSettingsSnapshot ReadSnapshot() => new(
@@ -80,9 +82,10 @@ internal sealed class MouseEnhanceSettingsJsService(
         });
     }
 
-    public Task<string?> PickApplication() => picker.PickAsync(owner);
+    public Task<string?> PickApplication(int requestId) => picker.PickAsync(owner, requestId, process =>
+        PickTargetChanged?.Invoke(this, new AppPickTarget(requestId, process)));
 
-    public void CancelPick() => picker.Cancel();
+    public void CancelPick(int requestId) => picker.Cancel(requestId);
 
     private static JsonDocument ParseValue(string? valueJson)
     {
@@ -120,6 +123,8 @@ internal sealed class MouseEnhanceSettingsJsService(
 
     private static ArgumentException InvalidValue() => new("鼠标增强设置值的格式有误。");
 }
+
+internal sealed record AppPickTarget(int RequestId, string? Process);
 
 internal sealed record MouseEnhanceSettingsSnapshot(
     bool WindowDragEnabled,

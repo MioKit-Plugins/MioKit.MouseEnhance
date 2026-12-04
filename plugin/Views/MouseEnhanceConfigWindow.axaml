@@ -15,9 +15,5 @@
     <mio:PluginWindowBehavior Type="com.tinyisle.plugin.mouse-enhance" />
   </Interaction.Behaviors>
 
-  <Grid>
-    <views:MouseEnhanceSettingsWebView x:Name="SettingsWebView" />
-    <TextBlock x:Name="LoadError" IsVisible="False" Margin="24"
-               TextWrapping="Wrap" VerticalAlignment="Center" />
-  </Grid>
+  <views:MouseEnhanceSettingsWebView x:Name="SettingsWebView" />
 </shad:ShadWindow>

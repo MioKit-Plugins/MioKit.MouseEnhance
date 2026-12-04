@@ -53,8 +53,8 @@ export function createSettingsApi() {
     applyExclusions: (excludedApps, modifierExcludedApps) => general.call(
       'ApplyExclusions', excludedApps, modifierExcludedApps,
     ),
-    pickApplication: () => general.call('PickApplication'),
-    cancelPick: () => general.call('CancelPick'),
+    pickApplication: requestId => general.call('PickApplication', requestId),
+    cancelPick: requestId => general.call('CancelPick', requestId),
     preview: () => findMouse.call('Preview'),
   };
 }

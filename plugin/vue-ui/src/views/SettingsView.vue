@@ -1,7 +1,8 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
-import { AppWindow, Crosshair, LocateFixed, MousePointer2, PanelsTopLeft, Repeat2, Volume2 } from 'lucide-vue-next';
+import { AppWindow, Check, CircleAlert, Crosshair, LoaderCircle, LocateFixed, MousePointer2, PanelsTopLeft, Repeat2, Volume2 } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
+import SettingsGroup from '@/components/SettingsGroup.vue';
 import SettingsToggle from '@/components/SettingsToggle.vue';
 import CursorWrapPanel from '@/views/CursorWrapPanel.vue';
 import FindMousePanel from '@/views/FindMousePanel.vue';
@@ -10,11 +11,11 @@ import { useBridgeService, useBridgeServiceEvent } from '@/composables/useDotnet
 import '@/settings.css';
 
 const sections = [
-  { id: 'drag', label: '窗口拖动', icon: AppWindow },
-  { id: 'volume', label: '滚轮音量', icon: Volume2 },
-  { id: 'desktop', label: '桌面与任务栏', icon: PanelsTopLeft },
-  { id: 'find-mouse', label: '寻找鼠标', icon: LocateFixed },
-  { id: 'cursor-wrap', label: '光标环绕', icon: Repeat2 },
+  { id: 'drag', label: '窗口拖动', icon: AppWindow, description: '按住修饰键，在窗口任意位置拖动或调整大小。' },
+  { id: 'volume', label: '滚轮音量', icon: Volume2, description: '用鼠标滚轮调节系统音量。' },
+  { id: 'desktop', label: '桌面与任务栏', icon: PanelsTopLeft, description: '设置桌面和任务栏空白处的双击操作。' },
+  { id: 'find-mouse', label: '寻找鼠标', icon: LocateFixed, description: '通过全局手势唤出跟随指针的聚光灯。' },
+  { id: 'cursor-wrap', label: '光标环绕', icon: Repeat2, description: '让指针从屏幕的一侧移到对侧。' },
 ];
 
 const exclusionFields = [
@@ -27,22 +28,43 @@ const defaults = { general: generalDefaults, findMouse: findMouseDefaults, curso
 const models = reactive({ general: { ...generalDefaults }, findMouse: { ...findMouseDefaults }, cursorWrap: { ...cursorWrapDefaults } });
 const committed = { general: { ...generalDefaults }, findMouse: { ...findMouseDefaults }, cursorWrap: { ...cursorWrapDefaults } };
 const pending = { general: new Map(), findMouse: new Map(), cursorWrap: new Map() };
+const generalService = useBridgeService('MouseEnhanceSettings');
 const cursorWrapService = useBridgeService('CursorWrapSettings');
 const drafts = reactive({ excludedApps: '', modifierExcludedApps: '' });
 const active = ref('drag');
+const viewport = ref(null);
 const ready = ref(false);
 const loading = ref(false);
 const saving = ref(0);
 const applying = ref(false);
 const picking = ref(null);
+const pickTarget = ref(null);
 const status = ref('');
 const isError = ref(false);
 let tail = Promise.resolve();
 let pickSession;
+let nextPickId = 0;
 
 const general = computed(() => models.general);
+const currentSection = computed(() => sections.find(section => section.id === active.value));
 const hasDrafts = computed(() => exclusionFields.some(({ field }) => drafts[field] !== general.value[field]));
+const working = computed(() => loading.value || (saving.value > 0 && !isError.value));
+const statusText = computed(() => {
+  if (picking.value && !isError.value) {
+    return pickTarget.value
+      ? '松开以添加 ' + pickTarget.value
+      : '拖到目标窗口后松开，按 Esc 取消。';
+  }
+  if (saving.value && !isError.value) return '正在保存…';
+  if (status.value || !ready.value) return status.value;
+  return api.browser ? '浏览器预览 · 设置仅在当前页面生效' : '常规设置会自动保存';
+});
 
+useBridgeServiceEvent(generalService, 'PickTargetChanged', target => {
+  if (pickSession && pickSession.id === target?.requestId && !pickSession.canceled) {
+    pickTarget.value = target.process;
+  }
+});
 useBridgeServiceEvent(cursorWrapService, 'StateChanged', snapshot => accept('cursorWrap', snapshot));
 
 function activate(id, focus = false) {
@@ -52,7 +74,7 @@ function activate(id, focus = false) {
   }
   active.value = id;
   void nextTick(() => {
-    if (changed) window.scrollTo({ top: 0, left: 0 });
+    if (changed) viewport.value?.scrollTo({ top: 0, left: 0 });
     if (focus) document.getElementById('tab-' + id)?.focus();
   });
 }
@@ -188,13 +210,13 @@ async function beginPick(event, field) {
     return;
   }
   event.preventDefault();
-  const session = {};
+  const session = { id: ++nextPickId, canceled: false };
   pickSession = session;
   picking.value = field;
-  setStatus('拖到目标窗口后松开。按 Esc 取消。');
+  setStatus();
   try {
-    const filename = (await api.pickApplication())?.trim();
-    if (pickSession !== session) return;
+    const filename = (await api.pickApplication(session.id))?.trim();
+    if (pickSession !== session || session.canceled) return;
     if (!filename) {
       setStatus('未选择窗口。');
       return;
@@ -209,26 +231,29 @@ async function beginPick(event, field) {
     drafts[field] = before + separator + filename;
     setStatus('已添加 ' + filename + '，应用列表后生效。');
   } catch (error) {
-    if (pickSession === session) {
+    if (pickSession === session && !session.canceled) {
       setStatus(error.message || '无法拾取窗口。', true);
     }
   } finally {
     if (pickSession === session) {
       pickSession = undefined;
       picking.value = null;
+      pickTarget.value = null;
     }
   }
 }
 
 async function cancelPick() {
-  if (!pickSession) return;
-  pickSession = undefined;
+  const session = pickSession;
+  if (!session || session.canceled) return;
+  session.canceled = true;
   picking.value = null;
+  pickTarget.value = null;
+  setStatus('已取消拖选。');
   try {
-    await api.cancelPick();
-    if (!pickSession) setStatus('已取消拖选。');
+    await api.cancelPick(session.id);
   } catch (error) {
-    setStatus(error.message || '无法取消拖选。', true);
+    if (nextPickId === session.id) setStatus(error.message || '无法取消拖选。', true);
   }
 }
 
@@ -269,8 +294,11 @@ onBeforeUnmount(() => {
 <template>
   <div class="settings-shell">
     <aside class="settings-sidebar">
-      <p class="settings-brand"><MousePointer2 class="size-4" aria-hidden="true" /> 鼠标增强</p>
-      <div class="settings-tabs" role="tablist" aria-label="设置分类" @keydown="navigateByKey">
+      <div class="settings-brand">
+        <span class="brand-icon"><MousePointer2 class="size-5" aria-hidden="true" /></span>
+        <span>鼠标增强</span>
+      </div>
+      <div class="settings-tabs" role="tablist" aria-label="设置分类" aria-orientation="vertical" @keydown="navigateByKey">
         <button
           v-for="section in sections"
           :id="'tab-' + section.id"
@@ -282,28 +310,29 @@ onBeforeUnmount(() => {
           :tabindex="active === section.id ? 0 : -1"
           @click="activate(section.id)"
         >
-          <component :is="section.icon" class="size-4 shrink-0" aria-hidden="true" />
-          {{ section.label }}
+          <span class="settings-tab-icon" aria-hidden="true">
+            <component :is="section.icon" class="size-3.5" />
+          </span>
+          <span>{{ section.label }}</span>
         </button>
       </div>
     </aside>
 
-    <main class="settings-content">
+    <main ref="viewport" class="settings-viewport">
       <section
         :id="'panel-' + active"
         role="tabpanel"
         :aria-labelledby="'tab-' + active"
         :aria-busy="loading"
-        class="settings-page"
+        class="settings-content"
       >
-        <template v-if="active === 'drag' || active === 'volume'">
-          <header class="settings-heading">
-            <h1>{{ active === 'drag' ? '窗口拖动' : '滚轮音量' }}</h1>
-            <p v-if="active === 'drag'">按住修饰键，在窗口任意位置拖动或调整大小。</p>
-            <p v-else>按住修饰键滚动滚轮，即可调整系统音量。</p>
-          </header>
+        <header class="settings-heading">
+          <h1>{{ currentSection.label }}</h1>
+          <p>{{ currentSection.description }}</p>
+        </header>
 
-          <div class="settings-panel">
+        <template v-if="active === 'drag' || active === 'volume'">
+          <SettingsGroup id="mouse-operation" title="操作设置">
             <SettingsToggle
               v-if="active === 'drag'"
               id="windowDragEnabled"
@@ -327,7 +356,7 @@ onBeforeUnmount(() => {
               <legend class="sr-only">修饰键</legend>
               <div>
                 <p class="control-label">修饰键</p>
-                <p class="control-hint">窗口拖动与滚轮音量共用。</p>
+              <p class="control-hint">窗口拖动和滚轮音量使用同一个修饰键。</p>
               </div>
               <div class="modifier-options">
                 <label v-for="choice in ['alt', 'win']" :key="choice">
@@ -354,18 +383,17 @@ onBeforeUnmount(() => {
               />
               <SettingsToggle
                 id="preventAltWindowMenu"
-                label="抑制 Alt 窗口菜单"
+                label="阻止 Alt 打开窗口菜单"
                 :model-value="general.preventAltWindowMenu"
                 :disabled="!ready"
                 @update:model-value="save('general', 'preventAltWindowMenu', $event)"
               />
             </template>
-          </div>
+          </SettingsGroup>
 
-          <section v-if="active === 'drag'" class="exclusion-section" aria-labelledby="exclusion-title">
-            <h2 id="exclusion-title">排除列表</h2>
+          <SettingsGroup v-if="active === 'drag'" id="exclusion-title" title="排除列表">
             <div class="exclusion-grid">
-              <div v-for="{ field, label, description } in exclusionFields" :key="field" class="settings-panel exclusion-editor">
+              <div v-for="{ field, label, description } in exclusionFields" :key="field" class="exclusion-editor">
                 <label class="control-label" :for="field">{{ label }}</label>
                 <p :id="field + '-hint'" class="control-hint">{{ description }}</p>
                 <textarea
@@ -381,6 +409,7 @@ onBeforeUnmount(() => {
                   type="button"
                   variant="outline"
                   size="sm"
+                  class="settings-button"
                   :disabled="!ready || api.browser || picking !== null || applying"
                   :aria-label="'拖选窗口添加到' + label"
                   @pointerdown="beginPick($event, field)"
@@ -391,22 +420,20 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div class="exclusion-actions">
+              <span class="control-hint">
+                {{ hasDrafts ? '有未应用的更改' : '编辑后点击应用，排除列表才会生效。' }}
+              </span>
               <Button
                 type="button"
+                class="settings-button"
                 :disabled="!ready || !hasDrafts || applying || picking !== null"
                 @click="applyExclusions"
               >{{ applying ? '正在应用…' : '应用排除列表' }}</Button>
-              <span v-if="hasDrafts && !applying" class="control-hint">有未应用的更改</span>
             </div>
-          </section>
+          </SettingsGroup>
         </template>
 
-        <template v-else-if="active === 'desktop'">
-          <header class="settings-heading">
-            <h1>桌面与任务栏</h1>
-            <p>设置桌面和任务栏上的双击操作。</p>
-          </header>
-          <div class="settings-panel">
+        <SettingsGroup v-else-if="active === 'desktop'" id="desktop-actions" title="双击操作">
             <SettingsToggle
               id="desktopIconsToggleEnabled"
               label="双击桌面切换图标"
@@ -423,8 +450,7 @@ onBeforeUnmount(() => {
               :disabled="!ready"
               @update:model-value="save('general', 'taskbarShowDesktopEnabled', $event)"
             />
-          </div>
-        </template>
+        </SettingsGroup>
 
         <FindMousePanel
           v-else-if="active === 'find-mouse'"
@@ -445,13 +471,18 @@ onBeforeUnmount(() => {
         />
       </section>
 
-      <footer class="settings-status">
-        <p v-if="api.browser">浏览器预览 · 设置仅在当前页面生效</p>
-        <p role="status" :class="{ 'settings-error': isError }">
-          {{ saving && !isError ? '正在保存…' : status }}
-        </p>
-        <Button v-if="!ready && !loading" variant="outline" size="sm" @click="load">重新读取</Button>
-      </footer>
     </main>
+
+    <footer class="settings-status">
+      <p role="status" :class="{ 'settings-error': isError }">
+        <CircleAlert v-if="isError" class="size-4 shrink-0" aria-hidden="true" />
+        <Crosshair v-else-if="picking" class="size-4 shrink-0" aria-hidden="true" />
+        <LoaderCircle v-else-if="working" class="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+        <Check v-else-if="ready" class="size-4 shrink-0" aria-hidden="true" />
+        <span>{{ statusText }}</span>
+      </p>
+      <Button v-if="picking" type="button" variant="outline" size="sm" class="settings-button" @click="cancelPick">取消拖选</Button>
+      <Button v-if="!ready && !loading" type="button" variant="outline" size="sm" class="settings-button" @click="load">重新读取</Button>
+    </footer>
   </div>
 </template>

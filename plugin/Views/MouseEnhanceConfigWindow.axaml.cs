@@ -103,8 +103,7 @@ public partial class MouseEnhanceConfigWindow : ShadWindow
     private void ShowLoadError(string message)
     {
         SettingsWebView.IsVisible = false;
-        LoadError.Text = $"鼠标增强设置加载失败。{Environment.NewLine}{message}";
-        LoadError.IsVisible = true;
+        Title = $"鼠标增强设置加载失败 · {message}";
     }
 }
 

@@ -141,27 +141,34 @@ defineExpose({ play });
   grid-template-columns: 1.06fr 1fr;
   align-items: end;
   gap: 5px;
-  width: min(100%, 465px);
-  margin: 9px auto;
+  width: min(100%, 420px);
+  margin-inline: auto;
 }
 .monitor {
-  height: clamp(70px, 15vw, 100px);
+  height: clamp(68px, 15vw, 106px);
   min-width: 0;
-  padding: 3px;
-  border-radius: 7px;
-  background: #39334b;
-  box-shadow: inset 0 0 0 1px #ffffff26, 0 2px 4px #190f2c25;
+  padding: 4px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 25%, var(--border));
+  border-radius: var(--field-radius);
+  background: var(--card);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--foreground) 12%, transparent);
 }
-.monitor-right { height: clamp(63px, 14vw, 92px); }
+.monitor-right { height: clamp(61px, 14vw, 94px); }
 .desktop {
   position: relative;
   height: 100%;
   overflow: hidden;
   isolation: isolate;
-  border-radius: 4px;
-  background: linear-gradient(140deg, #5240a2, #947fe9 58%, #d593c0);
+  border-radius: var(--inner-radius);
+  background: linear-gradient(145deg,
+    color-mix(in srgb, var(--primary) 85%, var(--foreground)),
+    color-mix(in srgb, var(--primary) 50%, var(--primary-foreground)));
 }
-.monitor-right .desktop { background: linear-gradient(135deg, #2b498b, #536fc3 55%, #818ed3); }
+.monitor-right .desktop {
+  background: linear-gradient(135deg,
+    color-mix(in srgb, var(--primary) 54%, var(--foreground)),
+    color-mix(in srgb, var(--primary) 34%, var(--primary-foreground)));
+}
 .mock-window {
   position: absolute;
   inset: 15% auto auto 14%;
@@ -172,12 +179,15 @@ defineExpose({ play });
   align-content: center;
   gap: 6px;
   padding: 9px;
-  border: 1px solid #ede4ffbf;
-  border-radius: 4px;
-  background: #f4edffe3;
+  border: 1px solid color-mix(in srgb, var(--primary-foreground) 75%, transparent);
+  border-radius: var(--inner-radius);
+  background: color-mix(in srgb, var(--primary-foreground) 85%, transparent);
 }
-.mock-window-right { inset: 26% 10% auto auto; width: 44%; height: 59%; background: #dceaffdc; }
-.mock-window span { border-radius: 3px; background: #9182b6; }
+.mock-window-right { inset: 26% 10% auto auto; width: 44%; height: 59%; }
+.mock-window span {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--primary) 32%, var(--primary-foreground));
+}
 .mock-window span:nth-child(2) { width: 76%; }
 .mock-window span:nth-child(3) { width: 49%; }
 .mock-taskbar {
@@ -185,7 +195,7 @@ defineExpose({ play });
   inset: auto 35% 4% 35%;
   height: 5px;
   border-radius: 3px;
-  background: #ded4fa9c;
+  background: color-mix(in srgb, var(--primary-foreground) 56%, transparent);
 }
 .shade, .shade::after { position: absolute; inset: 0; }
 .shade {

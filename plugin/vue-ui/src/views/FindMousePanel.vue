@@ -1,6 +1,8 @@
 <script setup>
 import { computed, reactive, ref } from 'vue';
+import { Play } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
+import SettingsGroup from '@/components/SettingsGroup.vue';
 import SettingsToggle from '@/components/SettingsToggle.vue';
 import SpotlightSample from '@/components/SpotlightSample.vue';
 
@@ -47,32 +49,31 @@ function format(field) {
   const value = displaySettings.value[field.field];
   return field.type === 'color' ? value.toUpperCase() : value + field.unit;
 }
+
+function rangeStyle(value, min, max) {
+  return { '--range-progress': ((value - min) / (max - min) * 100) + '%' };
+}
 </script>
 
 <template>
-  <header class="settings-heading">
-    <h1>寻找鼠标</h1>
-    <p>使用全局手势显示跟随指针的聚光灯。</p>
-  </header>
-
-  <section class="spotlight-preview settings-panel" aria-labelledby="spotlight-title">
-    <div class="spotlight-preview-heading">
-      <div>
-        <h2 id="spotlight-title">聚光灯预览</h2>
-        <p class="control-hint" role="status">
-          {{ browser
-            ? (playing ? '正在播放浏览器预览。' : '浏览器中模拟双屏聚光灯。')
-            : '功能关闭时也可以预览。' }}
-        </p>
-      </div>
-      <Button type="button" :disabled="!ready" @click="preview">预览效果</Button>
+  <SettingsGroup id="spotlight-title" title="聚光灯预览">
+    <div class="spotlight-stage">
+      <SpotlightSample ref="sample" :settings="displaySettings" :interactive="browser" @playing="playing = $event" />
     </div>
-    <SpotlightSample ref="sample" :settings="displaySettings" :interactive="browser" @playing="playing = $event" />
-  </section>
+    <div class="preview-actions">
+      <p class="control-hint" role="status">
+        {{ browser
+          ? (playing ? '正在播放浏览器预览。' : '浏览器中模拟双屏聚光灯。')
+          : '功能关闭时也可以预览。' }}
+      </p>
+      <Button type="button" class="settings-button" :disabled="!ready" @click="preview">
+        <Play aria-hidden="true" /> 预览效果
+      </Button>
+    </div>
+  </SettingsGroup>
 
-  <div class="find-mouse-groups">
-    <section class="settings-panel settings-group" aria-labelledby="find-trigger">
-      <h2 id="find-trigger">触发方式</h2>
+  <div class="spotlight-settings">
+    <SettingsGroup id="find-trigger" title="触发方式">
       <SettingsToggle
         id="enabled"
         label="启用寻找鼠标"
@@ -96,15 +97,16 @@ function format(field) {
         :disabled="!ready"
         @update:model-value="$emit('save', 'shakeEnabled', $event)"
       />
-      <div class="range-setting">
+      <div class="range-setting shake-threshold">
         <label for="shakeThreshold" class="control-label">摇晃阈值</label>
-        <span class="control-hint">{{ displaySettings.shakeThreshold }} 次</span>
+        <span class="setting-value" aria-hidden="true">{{ displaySettings.shakeThreshold }} 次</span>
         <input
           id="shakeThreshold"
           type="range"
           min="3"
           max="12"
           :value="displaySettings.shakeThreshold"
+          :style="rangeStyle(displaySettings.shakeThreshold, 3, 12)"
           :aria-valuetext="displaySettings.shakeThreshold + ' 次'"
           aria-describedby="shake-threshold-hint"
           :disabled="!ready"
@@ -113,19 +115,19 @@ function format(field) {
         >
         <p id="shake-threshold-hint" class="control-hint">阈值越低，越容易触发。</p>
       </div>
-    </section>
-    <section class="settings-panel settings-group" aria-labelledby="find-appearance">
-      <h2 id="find-appearance">外观与时间</h2>
+    </SettingsGroup>
+    <SettingsGroup id="find-appearance" title="外观与时间">
       <div class="appearance-grid">
         <div v-for="entry in fields" :key="entry.field" class="range-setting">
           <label :for="entry.field" class="control-label">{{ entry.label }}</label>
-          <span class="control-hint">{{ format(entry) }}</span>
+          <span class="setting-value" aria-hidden="true">{{ format(entry) }}</span>
           <input
             :id="entry.field"
             :type="entry.type || 'range'"
             :min="entry.min"
             :max="entry.max"
             :value="displaySettings[entry.field]"
+            :style="entry.type === 'color' ? undefined : rangeStyle(displaySettings[entry.field], entry.min, entry.max)"
             :aria-valuetext="entry.type ? undefined : format(entry)"
             :disabled="!ready"
             @input="sliderInput(entry.field, $event)"
@@ -133,6 +135,6 @@ function format(field) {
           >
         </div>
       </div>
-    </section>
+    </SettingsGroup>
   </div>
 </template>
