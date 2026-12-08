@@ -19,6 +19,9 @@ internal static partial class Program
         RetainsMovementForTheSameMonitorBounds();
         HandlesFailedAndSuccessfulPositioning();
         ResetsOnlyTheFindMouseShake();
+        FindsMouseAfterEnablingWithMissedReleases();
+        FindsMouseAfterMissingAReleaseWhileEnabled();
+        SuppressesFindMouseWhileAMouseButtonIsHeld();
     }
 
     private static void UsesSafeSettingsDefaults()
@@ -85,6 +88,67 @@ internal static partial class Program
             "the first move after wrapping does not complete the old shake sequence");
         gestures.KeyDown(0xA2, 55, enabled: true);
         Assert(gestures.KeyUp(0xA2, 65, enabled: true), "rebasing the shake preserves the Ctrl sequence");
+    }
+
+    private static void FindsMouseAfterEnablingWithMissedReleases()
+    {
+        var gestures = new FindMouseGestures();
+        gestures.SetMouseButton(2, isDown: true);
+        gestures.KeyDown(0x41, 0, enabled: false);
+
+        // The matching releases were skipped while Find Mouse was disabled.
+        gestures.ResetHeldInputs(static _ => false);
+        Assert(DoubleTapCtrl(gestures, 100), "enabling clears the stale mouse and keyboard state for Ctrl taps");
+        Assert(ShakeMouse(gestures, 200), "enabling clears the stale mouse button state for shaking");
+    }
+
+    private static void FindsMouseAfterMissingAReleaseWhileEnabled()
+    {
+        var gestures = new FindMouseGestures();
+        gestures.SetMouseButton(2, isDown: true);
+
+        Assert(!DoubleTapCtrl(gestures, 100), "a missed middle-button release initially blocks Ctrl taps");
+        Assert(!ShakeMouse(gestures, 200), "a missed middle-button release initially blocks shaking");
+
+        gestures.ForgetReleasedMouseButtons(static _ => false);
+        Assert(DoubleTapCtrl(gestures, 300), "recognizing the missed release restores Ctrl taps");
+        Assert(ShakeMouse(gestures, 400), "recognizing the missed release restores shaking");
+    }
+
+    private static void SuppressesFindMouseWhileAMouseButtonIsHeld()
+    {
+        var gestures = new FindMouseGestures();
+        const int middleButtonKey = 0x04;
+        gestures.ResetHeldInputs(static key => key == middleButtonKey);
+        gestures.SetMouseButton(0, isDown: true);
+        gestures.ForgetReleasedMouseButtons(static key => key == middleButtonKey);
+
+        Assert(!DoubleTapCtrl(gestures, 100), "a physically held middle button still blocks Ctrl taps");
+        Assert(!ShakeMouse(gestures, 200), "a physically held middle button still blocks shaking");
+
+        gestures.SetMouseButton(2, isDown: false);
+        Assert(DoubleTapCtrl(gestures, 300), "the genuine middle-button release restores Ctrl taps");
+        Assert(ShakeMouse(gestures, 400), "the stale left-button state was cleared independently");
+    }
+
+    private static bool DoubleTapCtrl(FindMouseGestures gestures, long start)
+    {
+        const int leftCtrl = 0xA2;
+        gestures.KeyDown(leftCtrl, start, enabled: true);
+        Assert(!gestures.KeyUp(leftCtrl, start + 10, enabled: true), "the first Ctrl tap never triggers");
+        gestures.KeyDown(leftCtrl, start + 20, enabled: true);
+        return gestures.KeyUp(leftCtrl, start + 30, enabled: true);
+    }
+
+    private static bool ShakeMouse(FindMouseGestures gestures, long start)
+    {
+        for (var sample = 0; sample < 5; sample++)
+        {
+            if (gestures.MouseMove(sample % 2 * 100, 30, start + sample * 10, 3, enabled: true))
+                return true;
+        }
+
+        return false;
     }
 
     private static void SetsActiveStateIdempotently()

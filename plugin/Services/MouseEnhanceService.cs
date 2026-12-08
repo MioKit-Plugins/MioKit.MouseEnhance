@@ -208,7 +208,7 @@ internal sealed class MouseEnhanceService :
 
     public InputEventHandleResult HandleKeyDown(KeyboardEventArgs args)
     {
-        _findMouse.ObserveKey(args, down: true);
+        _findMouse.ObserveKey(args, down: true, _windowDrag.IsInteracting);
         if (args.IsSimulator)
             return InputEventHandleResult.None;
 
@@ -219,7 +219,7 @@ internal sealed class MouseEnhanceService :
 
     public InputEventHandleResult HandleKeyUp(KeyboardEventArgs args)
     {
-        _findMouse.ObserveKey(args, down: false);
+        _findMouse.ObserveKey(args, down: false, _windowDrag.IsInteracting);
         if (args.IsSimulator)
             return InputEventHandleResult.None;
 
@@ -258,9 +258,9 @@ internal sealed class MouseEnhanceService :
         if (args.ExtraInfo == CursorWrapNative.MoveTag)
             return InputEventHandleResult.None;
 
-        _findMouse.ObserveMove(args);
         var point = new ScreenPoint((int)args.Position.X, (int)args.Position.Y);
         var windowDragActive = _windowDrag.IsInteracting;
+        _findMouse.ObserveMove(args, windowDragActive);
         var result = ToResult(_windowDrag.HandleMouseMove(point, args.ExtraInfo));
 
         if (_cursorWrap.IsActive && _mouseHook is IInputHookDispatcher dispatcher)

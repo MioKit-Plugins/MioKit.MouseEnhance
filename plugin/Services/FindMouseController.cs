@@ -19,21 +19,7 @@ internal sealed class FindMouseController(FindMouseSpotlight spotlight, ILogger 
         lock (_sync)
         {
             _settings = settings;
-            _gestures.Reset();
-            var now = Environment.TickCount64;
-
-            // The shared hooks only report transitions after registration.
-            for (var key = 0x08; key <= 0xfe; key++)
-            {
-                if (key is not (0x10 or 0x11 or 0x12) && GrabWindowNative.IsKeyDown(key))
-                    _gestures.KeyDown(key, now, enabled: false);
-            }
-
-            _gestures.SetMouseButton(0, GrabWindowNative.IsKeyDown(0x01));
-            _gestures.SetMouseButton(1, GrabWindowNative.IsKeyDown(0x02));
-            _gestures.SetMouseButton(2, GrabWindowNative.IsKeyDown(0x04));
-            _gestures.SetMouseButton(3, GrabWindowNative.IsKeyDown(0x05));
-            _gestures.SetMouseButton(4, GrabWindowNative.IsKeyDown(0x06));
+            ResetInputState(settings.Enabled);
             _running = true;
         }
     }
@@ -59,8 +45,9 @@ internal sealed class FindMouseController(FindMouseSpotlight spotlight, ILogger 
     {
         lock (_sync)
         {
-            if (_settings.Enabled != settings.Enabled ||
-                _settings.DoubleCtrlEnabled != settings.DoubleCtrlEnabled ||
+            if (_settings.Enabled != settings.Enabled)
+                ResetInputState(_running && settings.Enabled);
+            else if (_settings.DoubleCtrlEnabled != settings.DoubleCtrlEnabled ||
                 _settings.ShakeEnabled != settings.ShakeEnabled ||
                 _settings.ShakeThreshold != settings.ShakeThreshold)
                 _gestures.ResetSequences();
@@ -87,7 +74,7 @@ internal sealed class FindMouseController(FindMouseSpotlight spotlight, ILogger 
         return await Dispatcher.UIThread.InvokeAsync(() => ShowIfCurrent(version));
     }
 
-    public void ObserveKey(KeyboardEventArgs args, bool down)
+    public void ObserveKey(KeyboardEventArgs args, bool down, bool windowDragActive)
     {
         if (args.IsSimulator)
             return;
@@ -99,12 +86,17 @@ internal sealed class FindMouseController(FindMouseSpotlight spotlight, ILogger 
             if (!_running)
                 return;
 
-            var enabled = _settings.Enabled && _settings.DoubleCtrlEnabled;
+            if (down && key == 0x1b)
+                DismissLocked();
+            if (!_settings.Enabled)
+                return;
+
+            var enabled = _settings.DoubleCtrlEnabled && !windowDragActive;
             if (down)
             {
+                if (enabled)
+                    _gestures.ForgetReleasedMouseButtons(GrabWindowNative.IsKeyDown);
                 _gestures.KeyDown(key, now, enabled);
-                if (key == 0x1b)
-                    DismissLocked();
             }
             else if (_gestures.KeyUp(key, now, enabled))
             {
@@ -135,13 +127,14 @@ internal sealed class FindMouseController(FindMouseSpotlight spotlight, ILogger 
             if (!_running)
                 return;
 
-            _gestures.SetMouseButton(button, down);
+            if (_settings.Enabled)
+                _gestures.SetMouseButton(button, down);
             if (down)
                 DismissLocked();
         }
     }
 
-    public void ObserveMove(MouseEventArgs args)
+    public void ObserveMove(MouseEventArgs args, bool windowDragActive)
     {
         if (args.IsSimulator)
             return;
@@ -150,7 +143,13 @@ internal sealed class FindMouseController(FindMouseSpotlight spotlight, ILogger 
         {
             if (!_running || !_settings.Enabled || !_settings.ShakeEnabled)
                 return;
+            if (windowDragActive)
+            {
+                _gestures.ResetShake();
+                return;
+            }
 
+            _gestures.ForgetReleasedMouseButtons(GrabWindowNative.IsKeyDown);
             var point = args.Position;
             if (_gestures.MouseMove((int)point.X, (int)point.Y, Environment.TickCount64,
                     _settings.ShakeThreshold, enabled: true))
@@ -159,6 +158,15 @@ internal sealed class FindMouseController(FindMouseSpotlight spotlight, ILogger 
     }
 
     public void ResetShake() => _gestures.ResetShake();
+
+    private void ResetInputState(bool enabled)
+    {
+        // A shared handler can miss a release. Start each enabled session with current input state.
+        if (enabled)
+            _gestures.ResetHeldInputs(GrabWindowNative.IsKeyDown);
+        else
+            _gestures.Reset();
+    }
 
     private void RequestShowLocked()
     {

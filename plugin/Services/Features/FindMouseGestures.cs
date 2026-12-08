@@ -8,7 +8,9 @@ internal sealed class FindMouseGestures
     private const int CtrlReleaseGapMs = 500;
     private const int ShakeWindowMs = 650;
     private const int ShakeReversalPixels = 32;
-    private const int MouseButtonCount = 5;
+
+    // Button indices: left, right, middle, X1, X2.
+    private static readonly int[] MouseButtonVirtualKeys = [0x01, 0x02, 0x04, 0x05, 0x06];
 
     private readonly object _sync = new();
     private readonly bool[] _heldKeys = new bool[256];
@@ -95,10 +97,9 @@ internal sealed class FindMouseGestures
         }
     }
 
-    // Button indices: left, right, middle, X1, X2.
     public void SetMouseButton(int button, bool isDown)
     {
-        if ((uint)button >= MouseButtonCount)
+        if ((uint)button >= MouseButtonVirtualKeys.Length)
             return;
 
         lock (_sync)
@@ -112,6 +113,26 @@ internal sealed class FindMouseGestures
             ResetShakeSequence();
             if (isDown)
                 ResetCtrlSequence();
+        }
+    }
+
+    public void ForgetReleasedMouseButtons(Func<int, bool> isKeyDown)
+    {
+        lock (_sync)
+        {
+            var remaining = _heldMouseButtons;
+            for (var button = 0; remaining != 0 && button < MouseButtonVirtualKeys.Length; button++)
+            {
+                var bit = 1 << button;
+                if ((remaining & bit) != 0 && !isKeyDown(MouseButtonVirtualKeys[button]))
+                    remaining &= ~bit;
+            }
+
+            if (remaining == _heldMouseButtons)
+                return;
+
+            _heldMouseButtons = remaining;
+            ResetShakeSequence();
         }
     }
 
@@ -188,16 +209,43 @@ internal sealed class FindMouseGestures
             ResetShakeSequence();
     }
 
-    public void Reset()
+    public void ResetHeldInputs(Func<int, bool> isKeyDown)
     {
         lock (_sync)
         {
-            Array.Clear(_heldKeys);
-            _heldKeyCount = 0;
-            _heldMouseButtons = 0;
-            ResetCtrlSequence();
-            ResetShakeSequence();
+            ResetState();
+
+            for (var key = 0x08; key <= 0xfe; key++)
+            {
+                // Track left and right modifiers separately, without their combined aliases.
+                if (key is 0x10 or 0x11 or 0x12 || !isKeyDown(key))
+                    continue;
+
+                _heldKeys[key] = true;
+                _heldKeyCount++;
+            }
+
+            for (var button = 0; button < MouseButtonVirtualKeys.Length; button++)
+            {
+                if (isKeyDown(MouseButtonVirtualKeys[button]))
+                    _heldMouseButtons |= 1 << button;
+            }
         }
+    }
+
+    public void Reset()
+    {
+        lock (_sync)
+            ResetState();
+    }
+
+    private void ResetState()
+    {
+        Array.Clear(_heldKeys);
+        _heldKeyCount = 0;
+        _heldMouseButtons = 0;
+        ResetCtrlSequence();
+        ResetShakeSequence();
     }
 
     private void ResetCtrlSequence()
