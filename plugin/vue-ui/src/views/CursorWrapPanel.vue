@@ -40,7 +40,7 @@ async function toggleActivation() {
       <p class="activation-state" :class="{ 'is-active': settings.isActive }" role="status">
         {{ settings.isActive ? '已激活' : '待激活' }}
       </p>
-      <Button type="button" variant="outline" size="sm" class="settings-button" :disabled="!ready || changingState" @click="toggleActivation">
+      <Button type="button" variant="outline" size="sm" :disabled="!ready || changingState" @click="toggleActivation">
         {{ settings.isActive ? '暂停环绕' : '激活环绕' }}
       </Button>
     </div>

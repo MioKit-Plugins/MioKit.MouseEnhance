@@ -1,6 +1,8 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
-import { AppWindow, Check, CircleAlert, Crosshair, LoaderCircle, LocateFixed, MousePointer2, PanelsTopLeft, Repeat2, Volume2 } from 'lucide-vue-next';
+import { useMediaQuery } from '@vueuse/core';
+import { AppWindow, Check, CircleAlert, Crosshair, LoaderCircle, LocateFixed, PanelsTopLeft, Repeat2, Volume2 } from 'lucide-vue-next';
+import pluginIcon from '../../../Assets/icon.png';
 import { Button } from '@/components/ui/button';
 import SettingsGroup from '@/components/SettingsGroup.vue';
 import SettingsToggle from '@/components/SettingsToggle.vue';
@@ -32,6 +34,7 @@ const generalService = useBridgeService('MouseEnhanceSettings');
 const cursorWrapService = useBridgeService('CursorWrapSettings');
 const drafts = reactive({ excludedApps: '', modifierExcludedApps: '' });
 const active = ref('drag');
+const wideLayout = useMediaQuery('(min-width: 768px)');
 const viewport = ref(null);
 const ready = ref(false);
 const loading = ref(false);
@@ -75,7 +78,9 @@ function activate(id, focus = false) {
   active.value = id;
   void nextTick(() => {
     if (changed) viewport.value?.scrollTo({ top: 0, left: 0 });
-    if (focus) document.getElementById('tab-' + id)?.focus();
+    const tab = document.getElementById('tab-' + id);
+    if (focus) tab?.focus({ preventScroll: true });
+    tab?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
 }
 
@@ -293,44 +298,59 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="settings-shell">
-    <aside class="settings-sidebar">
-      <div class="settings-brand">
-        <span class="brand-icon"><MousePointer2 class="size-5" aria-hidden="true" /></span>
-        <span>鼠标增强</span>
+    <aside class="row-start-1 flex min-h-0 min-w-0 flex-col border-b border-border/80 bg-card/60 backdrop-blur-md md:row-span-2 md:border-r md:border-b-0">
+      <div class="flex shrink-0 items-center gap-3 px-4 py-4 md:px-5">
+        <img :src="pluginIcon" alt="" class="brand-icon size-9 shrink-0 rounded-[4px] object-cover" />
+        <div class="min-w-0">
+          <p class="truncate text-sm font-semibold text-foreground">鼠标增强</p>
+          <p class="text-xs text-muted-foreground">MioKit 插件设置</p>
+        </div>
       </div>
-      <div class="settings-tabs" role="tablist" aria-label="设置分类" aria-orientation="vertical" @keydown="navigateByKey">
+      <div
+        class="flex min-h-0 gap-1 overflow-x-auto px-3 pb-3 md:flex-1 md:flex-col md:overflow-x-hidden md:overflow-y-auto md:pb-4"
+        role="tablist"
+        aria-label="设置分类"
+        :aria-orientation="wideLayout ? 'vertical' : 'horizontal'"
+        @keydown="navigateByKey"
+      >
         <button
           v-for="section in sections"
           :id="'tab-' + section.id"
           :key="section.id"
           type="button"
           role="tab"
+          class="settings-tab"
           :aria-selected="active === section.id"
-          :aria-controls="'panel-' + section.id"
+          :aria-controls="active === section.id ? 'panel-' + section.id : undefined"
           :tabindex="active === section.id ? 0 : -1"
           @click="activate(section.id)"
         >
           <span class="settings-tab-icon" aria-hidden="true">
             <component :is="section.icon" class="size-3.5" />
           </span>
-          <span>{{ section.label }}</span>
+          <span class="whitespace-nowrap pr-2">{{ section.label }}</span>
         </button>
       </div>
     </aside>
 
-    <main ref="viewport" class="settings-viewport">
+    <main class="settings-main flex min-h-0 min-w-0 flex-col overflow-hidden">
+      <header class="relative shrink-0 border-b border-border/70 bg-background/80 px-4 py-4 backdrop-blur-sm md:px-5">
+        <div
+          class="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-primary/30 to-transparent"
+          aria-hidden="true"
+        />
+        <h1 class="text-xl font-semibold tracking-tight text-foreground">{{ currentSection.label }}</h1>
+        <p class="mt-1 text-sm text-muted-foreground">{{ currentSection.description }}</p>
+      </header>
+
       <section
         :id="'panel-' + active"
+        ref="viewport"
         role="tabpanel"
         :aria-labelledby="'tab-' + active"
         :aria-busy="loading"
-        class="settings-content"
+        class="settings-content settings-viewport min-h-0 flex-1 overflow-auto"
       >
-        <header class="settings-heading">
-          <h1>{{ currentSection.label }}</h1>
-          <p>{{ currentSection.description }}</p>
-        </header>
-
         <template v-if="active === 'drag' || active === 'volume'">
           <SettingsGroup id="mouse-operation" title="操作设置">
             <SettingsToggle
@@ -356,7 +376,7 @@ onBeforeUnmount(() => {
               <legend class="sr-only">修饰键</legend>
               <div>
                 <p class="control-label">修饰键</p>
-              <p class="control-hint">窗口拖动和滚轮音量使用同一个修饰键。</p>
+                <p class="control-hint">窗口拖动和滚轮音量使用同一个修饰键。</p>
               </div>
               <div class="modifier-options">
                 <label v-for="choice in ['alt', 'win']" :key="choice">
@@ -409,7 +429,6 @@ onBeforeUnmount(() => {
                   type="button"
                   variant="outline"
                   size="sm"
-                  class="settings-button"
                   :disabled="!ready || api.browser || picking !== null || applying"
                   :aria-label="'拖选窗口添加到' + label"
                   @pointerdown="beginPick($event, field)"
@@ -425,7 +444,6 @@ onBeforeUnmount(() => {
               </span>
               <Button
                 type="button"
-                class="settings-button"
                 :disabled="!ready || !hasDrafts || applying || picking !== null"
                 @click="applyExclusions"
               >{{ applying ? '正在应用…' : '应用排除列表' }}</Button>
@@ -470,7 +488,6 @@ onBeforeUnmount(() => {
           @error="message => setStatus(message, true)"
         />
       </section>
-
     </main>
 
     <footer class="settings-status">
@@ -481,8 +498,8 @@ onBeforeUnmount(() => {
         <Check v-else-if="ready" class="size-4 shrink-0" aria-hidden="true" />
         <span>{{ statusText }}</span>
       </p>
-      <Button v-if="picking" type="button" variant="outline" size="sm" class="settings-button" @click="cancelPick">取消拖选</Button>
-      <Button v-if="!ready && !loading" type="button" variant="outline" size="sm" class="settings-button" @click="load">重新读取</Button>
+      <Button v-if="picking" type="button" variant="outline" size="sm" @click="cancelPick">取消拖选</Button>
+      <Button v-if="!ready && !loading" type="button" variant="outline" size="sm" @click="load">重新读取</Button>
     </footer>
   </div>
 </template>

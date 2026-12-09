@@ -66,7 +66,7 @@ function rangeStyle(value, min, max) {
           ? (playing ? '正在播放浏览器预览。' : '浏览器中模拟双屏聚光灯。')
           : '功能关闭时也可以预览。' }}
       </p>
-      <Button type="button" class="settings-button" :disabled="!ready" @click="preview">
+      <Button type="button" :disabled="!ready" @click="preview">
         <Play aria-hidden="true" /> 预览效果
       </Button>
     </div>
