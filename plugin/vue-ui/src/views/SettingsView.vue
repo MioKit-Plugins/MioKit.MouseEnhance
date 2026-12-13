@@ -63,6 +63,11 @@ const statusText = computed(() => {
   return api.browser ? '浏览器预览 · 设置仅在当前页面生效' : '常规设置会自动保存';
 });
 
+useBridgeServiceEvent(generalService, 'WindowDragEnabledChanged', enabled => {
+  if (typeof enabled !== 'boolean') return;
+  committed.general.windowDragEnabled = enabled;
+  sync('general');
+});
 useBridgeServiceEvent(generalService, 'PickTargetChanged', target => {
   if (pickSession && pickSession.id === target?.requestId && !pickSession.canceled) {
     pickTarget.value = target.process;

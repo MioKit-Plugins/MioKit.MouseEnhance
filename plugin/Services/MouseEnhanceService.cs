@@ -23,10 +23,11 @@ internal sealed class MouseEnhanceService :
     private readonly FindMouseController _findMouse;
     private readonly CursorWrapController _cursorWrap;
     private readonly ILogger _logger;
-    private readonly VolumeScrollFeature _volumeScroll = new();
+    private readonly VolumeScrollFeature _volumeScroll;
     private readonly DoubleClickTracker _doubleClick = new();
     private readonly object _settingsSync = new();
     private readonly object _sync = new();
+    private readonly object _topologySync = new();
 
     private bool _volumeScrollEnabled;
     private bool _desktopIconsEnabled;
@@ -42,7 +43,8 @@ internal sealed class MouseEnhanceService :
         IKeyboardHook keyboardHook,
         FindMouseController findMouse,
         CursorWrapController cursorWrap,
-        ILogger logger)
+        ILogger logger,
+        VolumeScrollFeature? volumeScroll = null)
     {
         ArgumentNullException.ThrowIfNull(plugin);
         ArgumentNullException.ThrowIfNull(windowDrag);
@@ -56,6 +58,7 @@ internal sealed class MouseEnhanceService :
         _keyboardHook = keyboardHook;
         _findMouse = findMouse;
         _cursorWrap = cursorWrap;
+        _volumeScroll = volumeScroll ?? new VolumeScrollFeature();
         _logger = logger;
     }
 
@@ -72,6 +75,7 @@ internal sealed class MouseEnhanceService :
     public bool SupportDoubleClick => false;
 
     public bool IsWindowDragEnabled => _windowDrag.IsEnabled;
+    public event EventHandler? WindowDragEnabledChanged;
 
     public void EnableWindowDrag(bool persist = true)
     {
@@ -123,6 +127,8 @@ internal sealed class MouseEnhanceService :
         lock (_sync)
         {
             _volumeScrollEnabled = volumeOn;
+            if (desktopOn != _desktopIconsEnabled || taskbarOn != _taskbarShowDesktopEnabled)
+                _doubleClick.Reset();
             _desktopIconsEnabled = desktopOn;
             _taskbarShowDesktopEnabled = taskbarOn;
             _activationModifier = modifier;
@@ -138,7 +144,10 @@ internal sealed class MouseEnhanceService :
             ModifierExcludedApps = ParseExcludedLines(_plugin.GetModifierExcludedApps())
         };
 
+        var changed = _windowDrag.IsEnabled != settings.Enabled;
         _windowDrag.UpdateSettings(settings);
+        if (changed)
+            WindowDragEnabledChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -160,8 +169,9 @@ internal sealed class MouseEnhanceService :
             _handlersRegistered = true;
             if (_mouseHook is IInputHookDispatcher)
             {
-                _cursorWrapTopologyTimer = new Timer(_ => RefreshCursorWrapMonitors(), null,
-                    TimeSpan.Zero, TimeSpan.FromSeconds(1));
+                _cursorWrapTopologyTimer = new Timer(_ => RefreshCursorWrapMonitors());
+                _cursorWrap.StateChanged += OnCursorWrapStateChanged;
+                OnCursorWrapStateChanged(this, EventArgs.Empty);
             }
             else
             {
@@ -173,6 +183,7 @@ internal sealed class MouseEnhanceService :
             _mouseHook.UnregisterHandler(this);
             _keyboardHook.UnregisterHandler(this);
             _handlersRegistered = false;
+            await StopMonitorTimerAsync().ConfigureAwait(false);
             _cursorWrap.Stop();
             await _findMouse.StopAsync().ConfigureAwait(false);
             throw;
@@ -189,8 +200,7 @@ internal sealed class MouseEnhanceService :
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
         _cursorWrap.Stop();
-        if (Interlocked.Exchange(ref _cursorWrapTopologyTimer, null) is { } timer)
-            await timer.DisposeAsync().ConfigureAwait(false);
+        await StopMonitorTimerAsync().ConfigureAwait(false);
 
         var stopSpotlight = _findMouse.StopAsync();
         if (_handlersRegistered)
@@ -201,7 +211,8 @@ internal sealed class MouseEnhanceService :
         }
 
         _windowDrag.Reset();
-        _doubleClick.Reset();
+        lock (_sync)
+            _doubleClick.Reset();
         await stopSpotlight.ConfigureAwait(false);
         _logger.Information("MouseEnhance handlers unregistered");
     }
@@ -213,7 +224,8 @@ internal sealed class MouseEnhanceService :
             return InputEventHandleResult.None;
 
         var vk = (uint)(int)args.CurrentKey;
-        var disposition = _windowDrag.HandleKeyDown(vk, MapScanCode(vk), IsExtended(vk), args.IsSimulator);
+        var scanCode = vk is 0x12 or 0xA4 or 0xA5 or 0x5B or 0x5C ? MapScanCode(vk) : 0;
+        var disposition = _windowDrag.HandleKeyDown(vk, scanCode, IsExtended(vk), args.IsSimulator);
         return ToResult(disposition);
     }
 
@@ -229,12 +241,15 @@ internal sealed class MouseEnhanceService :
 
     public InputEventHandleResult HandleDown(MouseEventArgs args)
     {
+        if (args.ExtraInfo == ModifierKeyInjector.ReplayTag)
+            return InputEventHandleResult.None;
+
         _findMouse.ObserveButton(args, down: true);
         var button = ToButton(args.CurrentKey);
         var point = new ScreenPoint((int)args.Position.X, (int)args.Position.Y);
 
-        if (button == MouseButtonKind.Left && TryHandleDesktopOrTaskbarDoubleClick(point))
-            return Consumed;
+        if (button == MouseButtonKind.Left && !args.IsSimulator)
+            ObserveDesktopOrTaskbarClick(point);
 
         if (button == MouseButtonKind.None)
             return InputEventHandleResult.None;
@@ -244,6 +259,9 @@ internal sealed class MouseEnhanceService :
 
     public InputEventHandleResult HandleUp(MouseEventArgs args)
     {
+        if (args.ExtraInfo == ModifierKeyInjector.ReplayTag)
+            return InputEventHandleResult.None;
+
         _findMouse.ObserveButton(args, down: false);
         var button = ToButton(args.CurrentKey);
         if (button == MouseButtonKind.None)
@@ -263,9 +281,9 @@ internal sealed class MouseEnhanceService :
         _findMouse.ObserveMove(args, windowDragActive);
         var result = ToResult(_windowDrag.HandleMouseMove(point, args.ExtraInfo));
 
-        if (_cursorWrap.IsActive && _mouseHook is IInputHookDispatcher dispatcher)
+        if (_cursorWrap.MovementSettings is { } settings && _mouseHook is IInputHookDispatcher dispatcher)
         {
-            var input = ReadCursorWrapInput(windowDragActive || result != InputEventHandleResult.None,
+            var input = ReadCursorWrapInput(settings, windowDragActive || result != InputEventHandleResult.None,
                 args.IsSimulator);
             if (_cursorWrap.ObserveMove(point, input) is { } movement)
                 _ = MoveCursorAsync(dispatcher, movement);
@@ -274,13 +292,19 @@ internal sealed class MouseEnhanceService :
         return result;
     }
 
-    private static CursorWrapInput ReadCursorWrapInput(bool windowDragActive, bool isSynthetic = false) => new(
-        ControlHeld: GrabWindowNative.IsKeyDown(0x11),
-        ShiftHeld: GrabWindowNative.IsKeyDown(0x10),
-        ButtonHeld: GrabWindowNative.IsKeyDown(0x01) || GrabWindowNative.IsKeyDown(0x02) ||
-            GrabWindowNative.IsKeyDown(0x04) || GrabWindowNative.IsKeyDown(0x05) || GrabWindowNative.IsKeyDown(0x06),
-        WindowDragActive: windowDragActive,
-        IsSynthetic: isSynthetic);
+    private static CursorWrapInput ReadCursorWrapInput(CursorWrapSettings settings, bool windowDragActive,
+        bool isSynthetic = false)
+    {
+        if (windowDragActive || isSynthetic)
+            return new(WindowDragActive: windowDragActive, IsSynthetic: isSynthetic);
+
+        return new(
+            ControlHeld: settings.Activation == CursorWrapActivation.Control && GrabWindowNative.IsKeyDown(0x11),
+            ShiftHeld: settings.Activation == CursorWrapActivation.Shift && GrabWindowNative.IsKeyDown(0x10),
+            ButtonHeld: settings.DisableWhileDragging && (GrabWindowNative.IsKeyDown(0x01) ||
+                GrabWindowNative.IsKeyDown(0x02) || GrabWindowNative.IsKeyDown(0x04) ||
+                GrabWindowNative.IsKeyDown(0x05) || GrabWindowNative.IsKeyDown(0x06)));
+    }
 
     private async Task MoveCursorAsync(IInputHookDispatcher dispatcher, CursorWrapMove move)
     {
@@ -288,7 +312,8 @@ internal sealed class MouseEnhanceService :
         {
             await dispatcher.DispatchAsync(() =>
             {
-                if (_cursorWrap.TryExecuteMove(move, ReadCursorWrapInput(_windowDrag.IsInteracting),
+                if (_cursorWrap.MovementSettings is { } settings &&
+                    _cursorWrap.TryExecuteMove(move, ReadCursorWrapInput(settings, _windowDrag.IsInteracting),
                         CursorWrapNative.TryMove))
                     _findMouse.ResetShake();
             }).ConfigureAwait(false);
@@ -303,9 +328,33 @@ internal sealed class MouseEnhanceService :
         }
     }
 
+    private void OnCursorWrapStateChanged(object? sender, EventArgs args)
+    {
+        lock (_topologySync)
+        {
+            if (_cursorWrap.IsActive)
+                _cursorWrapTopologyTimer?.Change(0, 1000);
+            else
+                _cursorWrapTopologyTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+    }
+
+    private async Task StopMonitorTimerAsync()
+    {
+        _cursorWrap.StateChanged -= OnCursorWrapStateChanged;
+        Timer? timer;
+        lock (_topologySync)
+        {
+            timer = _cursorWrapTopologyTimer;
+            _cursorWrapTopologyTimer = null;
+        }
+        if (timer is not null)
+            await timer.DisposeAsync().ConfigureAwait(false);
+    }
+
     private void RefreshCursorWrapMonitors()
     {
-        if (_cursorWrap.Settings.Enabled)
+        if (_cursorWrap.IsActive)
             _cursorWrap.UpdateMonitors(CursorWrapNative.ReadMonitors());
     }
 
@@ -313,6 +362,7 @@ internal sealed class MouseEnhanceService :
 
     public InputEventHandleResult HandleWheel(MouseEventArgs args)
     {
+        _findMouse.ObserveWheel(args);
         bool volumeEnabled;
         MouseEnhanceModifier modifier;
         lock (_sync)
@@ -333,17 +383,16 @@ internal sealed class MouseEnhanceService :
         return Consumed;
     }
 
-    private bool TryHandleDesktopOrTaskbarDoubleClick(ScreenPoint point)
+    private void ObserveDesktopOrTaskbarClick(ScreenPoint point)
     {
-        if (!_doubleClick.TryRegisterLeftDown(point))
-            return false;
-
         bool desktopOn;
         bool taskbarOn;
         lock (_sync)
         {
             desktopOn = _desktopIconsEnabled;
             taskbarOn = _taskbarShowDesktopEnabled;
+            if ((!desktopOn && !taskbarOn) || !_doubleClick.TryRegisterLeftDown(point))
+                return;
         }
 
         // Never SendMessage into Explorer from this WH_MOUSE_LL callback.
@@ -352,17 +401,13 @@ internal sealed class MouseEnhanceService :
         if (desktopOn && DesktopShellFeature.IsDesktopSurface(point))
         {
             DesktopShellFeature.ScheduleToggleDesktopIconsIfEmpty(point);
-            return false;
+            return;
         }
 
-        // Taskbar: defer Shell ToggleDesktop; swallow to avoid taskbar side effects.
+        // A taskbar child may be an application button. Pass the original pair through
+        // while the worker verifies that the point is actually on the background.
         if (taskbarOn && DesktopShellFeature.IsTaskbarArea(point))
-        {
-            DesktopShellFeature.ScheduleToggleShowDesktop();
-            return true;
-        }
-
-        return false;
+            DesktopShellFeature.ScheduleToggleShowDesktop(point);
     }
 
     private static InputEventHandleResult ToResult(HookDisposition disposition) => disposition switch

@@ -3,6 +3,7 @@ using MioKit.Sdk;
 using MouseEnhance;
 using MouseEnhance.Models;
 using MouseEnhance.Services;
+using MouseEnhance.Services.Features;
 using Serilog;
 using Forms = System.Windows.Forms;
 using KeySet = MioKit.Sdk.Keys;
@@ -32,6 +33,18 @@ internal static class Program
         {
             var results = new[]
             {
+                Run("Alt tap then volume pairs physical release", f => PairTapAndWheel(f, wheelFirst: false)),
+                Run("Alt volume then tap pairs physical release", f => PairTapAndWheel(f, wheelFirst: true)),
+                Run("Win tap then volume pairs physical release", f => PairTapAndWheel(f, wheelFirst: false, win: true)),
+                Run("Win volume then tap pairs physical release", f => PairTapAndWheel(f, wheelFirst: true, win: true)),
+                Run("partial passthrough preserves native releases", PartialPassthrough),
+                Run("other key during pending drag cannot outlive Alt", ReleaseAfterAnotherKey),
+                Run("right-button resize uses the final release position", FinalResizePosition),
+                Run("two Ctrl + wheel gestures do not request a spotlight", CtrlWheelDoesNotFindMouse),
+                Run("own replay does not count as a second click", IgnoreOwnReplayInDoubleClick),
+                Run("failed replay never leaks an unmodified click or modifier up", FailedReplay),
+                Run("exclusions use cached window text without WM_GETTEXT", NonblockingTitle),
+                Run("external changes update open settings and stop after disposal", SettingsNotification),
                 Run("release modifier during active move", ReleaseModifier),
                 Run("disable during active resize, release while disabled", f => DisableDuringDrag(f, false)),
                 Run("disable during active resize, re-enable before release", f => DisableDuringDrag(f, true)),
@@ -63,6 +76,155 @@ internal static class Program
             storeFactory.SetValue(null, original);
         }
     }
+
+    private static void PairTapAndWheel(Fixture f, bool wheelFirst, bool win = false)
+    {
+        if (win)
+            f.SwitchModifier("win");
+        var modifier = win ? Win : Alt;
+        f.Replay.AllowPendingLeftClick = true;
+        var p = f.PointFor(MouseKey.Left);
+        void Scroll()
+        {
+            var wheel = new MioKit.Sdk.MouseEventArgs(p.X, p.Y, 120, false, NoKeys, MouseKey.Wheel, false, 0);
+            Expect(Consumed, f.Service.HandleWheel(wheel), "wheel volume");
+        }
+
+        Expect(Consumed, f.Service.HandleKeyDown(modifier), "modifier down");
+        if (wheelFirst)
+            Scroll();
+        Expect(Consumed, f.Service.HandleDown(Mouse(MouseKey.Left, p)), "click down");
+        Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Left, p)), "click up");
+        if (!wheelFirst)
+            Scroll();
+        Expect((win ? "Win" : "Alt") + " down, Left down, Left up",
+            string.Join(", ", f.Replay.PendingEvents), "modified click");
+        Expect(Pass, f.Service.HandleKeyUp(modifier), "physical release pairs with the replayed modifier");
+    }
+
+    private static void PartialPassthrough(Fixture f)
+    {
+        f.DisableRightResize();
+        f.Replay.AllowRightPassthrough = true;
+        f.Replay.PassthroughResult = PassthroughReplay.ModifierOnly;
+        Expect(Consumed, f.Service.HandleKeyDown(Alt), "modifier down");
+        f.OrdinaryClick(MouseKey.Right, f.PointFor(MouseKey.Right));
+        Expect(1, f.Replay.RightPassthroughCount, "partial replay");
+        Expect(Pass, f.Service.HandleKeyUp(Alt), "original modifier up");
+    }
+
+    private static void ReleaseAfterAnotherKey(Fixture f)
+    {
+        f.Replay.AllowPendingLeftClick = true;
+        var point = f.StartPendingDrag(MouseKey.Left);
+        var initial = f.Bounds;
+        var other = new KeyboardEventArgs(NoKeys, (KeyCode)0x41, false);
+        f.Service.HandleKeyDown(other);
+        f.Service.HandleKeyUp(other);
+        Expect(Pass, f.Service.HandleKeyUp(Alt), "Alt up pairs with its replay");
+        f.Service.HandleMove(Mouse(default, new ScreenPoint(point.X + 100, point.Y + 100)));
+        Expect(initial, f.Bounds, "no movement after releasing the drag modifier");
+        Expect(false, f.IsInteracting, "pending drag cancelled");
+        Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Left, point)), "original left up stays paired");
+        f.OrdinaryClick(MouseKey.Left, point);
+    }
+
+    private static void FinalResizePosition(Fixture f)
+    {
+        var start = f.StartPendingDrag(MouseKey.Right);
+        var (last, resized) = f.AdvanceDrag(MouseKey.Right, start);
+        var end = new ScreenPoint(last.X + 23, last.Y + 13);
+        Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Right, end)), "release resize");
+        Expect(resized with { Right = resized.Right + 23, Bottom = resized.Bottom + 13 }, f.Bounds,
+            "resize must use the release position even if there was no intermediate update");
+    }
+
+    private static void CtrlWheelDoesNotFindMouse(Fixture f)
+    {
+        f.Settings.Save("volumeScrollEnabled", "false");
+        var controller = f.FindMouse;
+        controller.Start(new FindMouseSettings { Enabled = true, DoubleCtrlEnabled = true });
+        ReadField<FindMouseGestures>(controller, "_gestures")
+            .ResetHeldInputs(static _ => false);
+        var ctrl = new KeyboardEventArgs(NoKeys, (KeyCode)0xA2, false);
+        var wheel = new MioKit.Sdk.MouseEventArgs(1, 1, 120, false, NoKeys, MouseKey.Wheel, false, 0);
+        for (var i = 0; i < 2; i++)
+        {
+            f.Service.HandleKeyDown(ctrl);
+            f.Service.HandleWheel(wheel);
+            f.Service.HandleKeyUp(ctrl);
+        }
+        Expect(false, ReadField<bool>(controller, "_showRequested"), "Ctrl + wheel is not a Ctrl tap");
+    }
+
+    private static void IgnoreOwnReplayInDoubleClick(Fixture f)
+    {
+        var tracker = ReadField<DoubleClickTracker>(f.Service, "_doubleClick");
+        f.OrdinaryClick(MouseKey.Left, f.PointFor(MouseKey.Left));
+        Expect(false, ReadField<bool>(tracker, "_hasLast"), "disabled gestures ignore clicks");
+        f.Settings.Save("taskbarShowDesktopEnabled", "true");
+        f.Replay.AllowPendingLeftClick = true;
+        var p = f.StartPendingDrag(MouseKey.Left);
+        f.Service.HandleUp(Mouse(MouseKey.Left, p));
+        Expect(true, ReadField<bool>(tracker, "_hasLast"), "first physical click tracked");
+        var replay = new MioKit.Sdk.MouseEventArgs(p.X, p.Y, 0, false, NoKeys, MouseKey.Left, true,
+            ModifierKeyInjector.ReplayTag);
+        f.Service.HandleDown(replay);
+        Expect(true, ReadField<bool>(tracker, "_hasLast"), "a replay cannot be another physical click");
+    }
+
+    private static void FailedReplay(Fixture f)
+    {
+        f.Replay.RejectModifier = true;
+        var point = f.StartPendingDrag(MouseKey.Left);
+        Expect(Consumed, f.Service.HandleUp(Mouse(MouseKey.Left, point)), "pending release");
+        Expect(Consumed, f.Service.HandleKeyUp(Alt), "modifier was never forwarded");
+        Expect(0, f.Replay.PendingEvents.Count, "no unmodified click after modifier failure");
+    }
+
+    private sealed class CaptionProbe : Forms.Form
+    {
+        public int ReadCount { get; private set; }
+
+        protected override void WndProc(ref Forms.Message message)
+        {
+            if (message.Msg == 0x000D) // WM_GETTEXT
+                ReadCount++;
+            base.WndProc(ref message);
+        }
+    }
+
+    private static void NonblockingTitle(Fixture f)
+    {
+        using var window = new CaptionProbe { ShowInTaskbar = false, Text = "Review caption 753" };
+        var hwnd = window.Handle;
+        var reads = window.ReadCount;
+        Expect(true, GrabWindowNative.IsExcludedTarget(hwnd, ["CAPTION 753"]), "case-insensitive title");
+        Expect(false, GrabWindowNative.IsExcludedTarget(hwnd, ["different title 321"]), "unmatched title");
+        Expect(true, GrabWindowNative.IsExcludedTarget(hwnd, [Path.GetFileName(Environment.ProcessPath!)]), "path");
+        Expect(reads, window.ReadCount, "no synchronous WM_GETTEXT dispatch");
+    }
+
+    private static void SettingsNotification(Fixture f)
+    {
+        var changes = new List<bool>();
+        var dispatcher = Avalonia.Threading.Dispatcher.UIThread;
+        f.Settings.WindowDragEnabledChanged += (_, value) => changes.Add(value);
+        Task.Run(() => f.Service.DisableWindowDrag()).GetAwaiter().GetResult();
+        dispatcher.RunJobs();
+        Expect("False", string.Join(",", changes), "hotkey disabled drag");
+        f.Service.EnableWindowDrag();
+        dispatcher.RunJobs();
+        Expect("False,True", string.Join(",", changes), "search enabled drag");
+        f.Service.DisableWindowDrag();
+        ((IDisposable)f.Settings).Dispose();
+        f.Service.EnableWindowDrag();
+        dispatcher.RunJobs();
+        Expect(2, changes.Count, "closed window drops queued and subsequent events");
+    }
+
+    private static T ReadField<T>(object obj, string field) =>
+        (T)obj.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(obj)!;
 
     private static void ReleaseModifier(Fixture f)
     {
@@ -566,14 +728,19 @@ internal static class Program
             var plugin = new MouseEnhancePlugin();
             var hook = new InertHook();
             _core = new WindowDragCore(Replay, _ => hwnd, vk => vk == 0x11 && ControlHeld);
+            var volume = new VolumeScrollFeature(vk =>
+                vk == 0x12 && Replay.PendingEvents.Contains("Alt down") ||
+                vk == 0x5B && Replay.PendingEvents.Contains("Win down"), _ => true);
             Service = new MouseEnhanceService(plugin, _core, hook, hook,
-                new FindMouseController(new FindMouseSpotlight(), Log.Logger), new CursorWrapController(), Log.Logger);
+                FindMouse, new CursorWrapController(), Log.Logger, volume);
             // Save/Load do not use the app picker or its owner window.
             _settings = new MouseEnhanceSettingsJsService(plugin, Service, null!, null!);
             Service.ReloadSettingsFromPlugin();
         }
 
         public MouseEnhanceService Service { get; }
+        public MouseEnhanceSettingsJsService Settings => _settings;
+        public FindMouseController FindMouse { get; } = new(new FindMouseSpotlight(), Log.Logger);
         public ReplayProbe Replay { get; } = new();
         public bool IsInteracting => _core.IsInteracting;
         public bool ControlHeld { get; set; }
@@ -657,22 +824,35 @@ internal static class Program
             Expect(Pass, Service.HandleUp(Mouse(button, p)), "ordinary button up");
         }
 
-        public void Dispose() => _window.Dispose();
+        public void Dispose()
+        {
+            ((IDisposable)_settings).Dispose();
+            _window.Dispose();
+        }
     }
 
     private sealed class ReplayProbe : IModifierKeyInjector
     {
         public bool AllowRightPassthrough { get; set; }
+        public PassthroughReplay PassthroughResult { get; set; } = PassthroughReplay.ModifierAndButton;
         public int RightPassthroughCount { get; private set; }
 
         public bool AllowPendingLeftClick { get; set; }
+        public bool RejectModifier { get; set; }
         public List<string> PendingEvents { get; } = [];
 
         public bool TryReplayModifier(CapturedKey key, ModifierReplay replay)
         {
-            if (!AllowPendingLeftClick || key.Vk != (uint)KeyCode.LMenu || replay != ModifierReplay.DownOnly)
+            if (RejectModifier)
+                return false;
+            if (!AllowPendingLeftClick || replay != ModifierReplay.DownOnly)
                 throw Unexpected();
-            PendingEvents.Add("Alt down");
+            PendingEvents.Add((KeyCode)key.Vk switch
+            {
+                KeyCode.LMenu => "Alt down",
+                KeyCode.LWin => "Win down",
+                _ => throw Unexpected()
+            });
             return true;
         }
 
@@ -684,12 +864,12 @@ internal static class Program
             return true;
         }
 
-        public bool TryReplayModifierThenClick(CapturedKey key, MouseButtonKind button)
+        public PassthroughReplay ReplayModifierThenClick(CapturedKey key, MouseButtonKind button)
         {
             if (!AllowRightPassthrough || button != MouseButtonKind.Right || key.Vk != (uint)KeyCode.LMenu)
                 throw Unexpected();
             RightPassthroughCount++;
-            return true; // Record the request only. Never inject anything into Windows.
+            return PassthroughResult; // Record the request only. Never inject anything into Windows.
         }
 
         private static InvalidOperationException Unexpected() => new("Unexpected modifier or click replay.");

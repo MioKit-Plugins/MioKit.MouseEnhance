@@ -134,6 +134,12 @@ internal sealed class FindMouseController(FindMouseSpotlight spotlight, ILogger 
         }
     }
 
+    public void ObserveWheel(MouseEventArgs args)
+    {
+        if (!args.IsSimulator && args.Delta != 0)
+            _gestures.CancelCtrlTap();
+    }
+
     public void ObserveMove(MouseEventArgs args, bool windowDragActive)
     {
         if (args.IsSimulator)

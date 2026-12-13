@@ -65,6 +65,9 @@ internal sealed class FindMouseSpotlightWindow : Window
     private sealed class SpotlightSurface : Control
     {
         private readonly SolidColorBrush _mask = new(Colors.Black);
+        private readonly RectangleGeometry _screen = new();
+        private readonly EllipseGeometry _hole = new();
+        private readonly CombinedGeometry _cutout;
         private readonly RadialGradientBrush _glow;
         private readonly double _maskOpacity;
         private readonly double _glowOpacity;
@@ -74,6 +77,7 @@ internal sealed class FindMouseSpotlightWindow : Window
 
         public SpotlightSurface(Color color, double maskOpacity, double glowOpacity)
         {
+            _cutout = new CombinedGeometry(GeometryCombineMode.Exclude, _screen, _hole);
             _maskOpacity = maskOpacity;
             _glowOpacity = glowOpacity;
             _glow = new RadialGradientBrush
@@ -113,9 +117,9 @@ internal sealed class FindMouseSpotlightWindow : Window
                 return;
             }
 
-            var hole = new EllipseGeometry(new Rect(center.X - _radius, center.Y - _radius, 2 * _radius, 2 * _radius));
-            var mask = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(area), hole);
-            context.DrawGeometry(_mask, null, mask);
+            _screen.Rect = area;
+            _hole.Rect = new Rect(center.X - _radius, center.Y - _radius, 2 * _radius, 2 * _radius);
+            context.DrawGeometry(_mask, null, _cutout);
             var glowRadius = _radius * GlowRadiusMultiplier;
             context.DrawEllipse(_glow, null, center, glowRadius, glowRadius);
         }

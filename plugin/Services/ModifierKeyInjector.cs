@@ -4,11 +4,13 @@ using Serilog;
 
 namespace MouseEnhance.Services;
 
+internal enum PassthroughReplay { Failed, ModifierOnly, ModifierAndButton }
+
 internal interface IModifierKeyInjector
 {
     bool TryReplayModifier(CapturedKey key, ModifierReplay replay);
     bool TryReplayClick(MouseButtonKind button, bool down);
-    bool TryReplayModifierThenClick(CapturedKey key, MouseButtonKind button);
+    PassthroughReplay ReplayModifierThenClick(CapturedKey key, MouseButtonKind button);
 }
 
 /// <summary>
@@ -97,7 +99,7 @@ internal sealed class ModifierKeyInjector : IModifierKeyInjector
         return sent == 1;
     }
 
-    public bool TryReplayModifierThenClick(CapturedKey key, MouseButtonKind button)
+    public PassthroughReplay ReplayModifierThenClick(CapturedKey key, MouseButtonKind button)
     {
         NativeInput[] inputs =
         [
@@ -118,12 +120,12 @@ internal sealed class ModifierKeyInjector : IModifierKeyInjector
 
         var sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<NativeInput>());
         if (sent == inputs.Length)
-            return true;
+            return PassthroughReplay.ModifierAndButton;
 
         _logger.Warning(
             "MouseEnhance passthrough replay sent {Sent}/{Expected} (Win32 {Error})",
             sent, inputs.Length, Marshal.GetLastWin32Error());
-        return sent > 0;
+        return sent == 1 ? PassthroughReplay.ModifierOnly : PassthroughReplay.Failed;
     }
 
     private static NativeInput CreateKeyInput(CapturedKey key, bool keyUp)

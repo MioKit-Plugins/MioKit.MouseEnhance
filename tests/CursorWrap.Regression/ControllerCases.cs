@@ -10,6 +10,7 @@ internal static partial class Program
         UsesSafeSettingsDefaults();
         RetainsLegacyMovementSettings();
         StartsAndStopsWithSettings();
+        SkipsInputQueriesWhenInactiveOrSingleScreen();
         SetsActiveStateIdempotently();
         StartsAndStopsFromSearchCommands();
         KeepsRuntimeStateOnFailedSettingsChanges();
@@ -71,6 +72,20 @@ internal static partial class Program
         Assert(controller.ReadState() == (enabled, true), "starting applies automatic activation and returns the configured state");
         controller.Stop();
         Assert(controller.ReadState() == (enabled, false), "stopping clears activation and retains the configured state");
+    }
+
+    private static void SkipsInputQueriesWhenInactiveOrSingleScreen()
+    {
+        var controller = new CursorWrapController();
+        var settings = new CursorWrapSettings { Enabled = true, AutoActivate = true, DisableForSingleMonitor = true };
+        controller.Start(settings);
+        Assert(controller.MovementSettings is null, "no input queries before monitor detection");
+        controller.UpdateMonitors([Primary]);
+        Assert(controller.MovementSettings is null, "single monitor keeps input queries disabled");
+        controller.UpdateMonitors([Primary, new(100, 0, 200, 100)]);
+        Assert(controller.MovementSettings == settings, "second monitor enables input queries");
+        controller.ToggleActive();
+        Assert(controller.MovementSettings is null, "paused state disables input queries");
     }
 
     private static void ResetsOnlyTheFindMouseShake()

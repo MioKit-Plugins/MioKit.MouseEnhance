@@ -1,0 +1,9 @@
+<Project>
+  <!-- WebView2's transitive targets add the WPF control to every .NET desktop
+       project. The Avalonia plugin only uses WebView2.Core. -->
+  <Target Name="RemoveUnusedWebView2WpfControl" BeforeTargets="ResolveAssemblyReferences" Condition="'$(UseWPF)' != 'true'">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+</Project>

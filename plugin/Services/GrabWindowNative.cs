@@ -30,6 +30,10 @@ internal static class GrabWindowNative
     private const int SmRemoteSession = 0x1000;
     private const uint ProcessQueryLimitedInformation = 0x1000;
 
+    // The keyboard and mouse handlers can run on different threads. Limit each
+    // to one recent process and revalidate its PID before reusing a path.
+    [ThreadStatic] private static (uint Pid, long Timestamp, string Path) _lastProcess;
+
     public static bool IsWindow(nint handle) => handle != 0 && IsWindowNative(handle);
 
     public static bool TryGetWindowRect(nint handle, out WindowRect rect)
@@ -85,7 +89,7 @@ internal static class GrabWindowNative
             if (root != 0)
                 candidate = root;
 
-            if (candidate == 0 || IsSystemClass(candidate))
+            if (candidate == 0 || IsSystemClass(GetClassName(candidate)))
                 return 0;
 
             return candidate;
@@ -113,9 +117,8 @@ internal static class GrabWindowNative
         return 0;
     }
 
-    public static bool IsSystemClass(nint hwnd)
+    private static bool IsSystemClass(string cls)
     {
-        var cls = GetClassName(hwnd);
         return cls is
             "Progman" or
             "WorkerW" or
@@ -138,11 +141,15 @@ internal static class GrabWindowNative
         return builder.ToString();
     }
 
-    public static string GetProcessPath(nint hwnd)
+    private static string GetProcessPath(nint hwnd, bool cache = false)
     {
         _ = GetWindowThreadProcessId(hwnd, out var processId);
         if (processId == 0)
             return string.Empty;
+
+        var now = Environment.TickCount64;
+        if (cache && processId == _lastProcess.Pid && now - _lastProcess.Timestamp < 1000)
+            return _lastProcess.Path;
 
         var process = OpenProcess(ProcessQueryLimitedInformation, false, processId);
         if (process == 0)
@@ -152,21 +159,18 @@ internal static class GrabWindowNative
         {
             var builder = new StringBuilder(1024);
             var size = (uint)builder.Capacity;
-            return QueryFullProcessImageNameW(process, 0, builder, ref size)
-                ? builder.ToString()
-                : string.Empty;
+            if (!QueryFullProcessImageNameW(process, 0, builder, ref size))
+                return string.Empty;
+
+            var path = builder.ToString();
+            if (cache)
+                _lastProcess = (processId, now, path);
+            return path;
         }
         finally
         {
             _ = CloseHandle(process);
         }
-    }
-
-    public static string GetWindowTitle(nint hwnd)
-    {
-        var builder = new StringBuilder(512);
-        _ = GetWindowTextW(hwnd, builder, builder.Capacity);
-        return builder.ToString();
     }
 
     public static int DragThresholdX => Math.Max(1, GetSystemMetrics(SmCxDrag));
@@ -206,47 +210,62 @@ internal static class GrabWindowNative
             : Path.GetFileName(path);
     }
 
-    public static bool IsShellExperienceExcluded(nint hwnd)
+    public static bool IsExcludedTarget(nint hwnd, IReadOnlyList<string> apps)
     {
         var cls = GetClassName(hwnd);
-        var path = GetProcessPath(hwnd).ToUpperInvariant();
+        if (IsSystemClass(cls))
+            return true;
 
-        if (cls == "Windows.UI.Core.CoreWindow")
-        {
-            return path.Contains("STARTMENUEXPERIENCEHOST.EXE", StringComparison.Ordinal) ||
-                   path.Contains("SHELLEXPERIENCEHOST.EXE", StringComparison.Ordinal) ||
-                   path.Contains("SEARCHHOST.EXE", StringComparison.Ordinal);
-        }
-
-        if (cls == "ControlCenterWindow")
-            return path.Contains("SHELLHOST.EXE", StringComparison.Ordinal);
-
-        if (cls == "WindowsDashboard")
-            return path.Contains("WIDGETS.EXE", StringComparison.Ordinal) ||
-                   path.Contains("WIDGETBOARD.EXE", StringComparison.Ordinal);
-
-        return false;
-    }
-
-    public static bool MatchesExcludedApps(nint hwnd, IReadOnlyList<string> apps)
-    {
-        if (apps.Count == 0)
+        var shellClass = cls is "Windows.UI.Core.CoreWindow" or "ControlCenterWindow" or "WindowsDashboard";
+        if (!shellClass && apps.Count == 0)
             return false;
 
-        var path = GetProcessPath(hwnd).ToUpperInvariant();
-        var title = GetWindowTitle(hwnd).ToUpperInvariant();
+        var path = GetProcessPath(hwnd, cache: true);
+        if (shellClass && IsShellExperience(cls, path))
+            return true;
+        return MatchesExcludedApps(hwnd, apps, path);
+    }
 
-        foreach (var raw in apps)
+    private static bool IsShellExperience(string cls, string path) => cls switch
+    {
+        "Windows.UI.Core.CoreWindow" => path.EndsWith("StartMenuExperienceHost.exe", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith("ShellExperienceHost.exe", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith("SearchHost.exe", StringComparison.OrdinalIgnoreCase),
+        "ControlCenterWindow" => path.EndsWith("ShellHost.exe", StringComparison.OrdinalIgnoreCase),
+        "WindowsDashboard" => path.EndsWith("Widgets.exe", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith("WidgetBoard.exe", StringComparison.OrdinalIgnoreCase),
+        _ => false
+    };
+
+    public static bool MatchesExcludedApps(nint hwnd, IReadOnlyList<string> apps, string? path = null)
+    {
+        if (hwnd == 0 || apps.Count == 0)
+            return false;
+
+        if (MatchesAny(path ?? GetProcessPath(hwnd, cache: true), apps))
+            return true;
+
+        // GetWindowTextW synchronously sends WM_GETTEXT to same-process windows.
+        // Read the cached caption directly so the input thread never waits for the UI.
+        var caption = new StringBuilder(512);
+        try
         {
-            if (string.IsNullOrWhiteSpace(raw))
-                continue;
+            return InternalGetWindowText(hwnd, caption, caption.Capacity) > 0 &&
+                   MatchesAny(caption.ToString(), apps);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // If Windows cannot provide a nonblocking caption, preserve the user's exclusions.
+            return true;
+        }
+    }
 
-            var app = raw.Trim().ToUpperInvariant();
-            if (path.Contains(app, StringComparison.Ordinal) ||
-                title.Contains(app, StringComparison.Ordinal))
-            {
+    private static bool MatchesAny(string value, IReadOnlyList<string> apps)
+    {
+        for (var index = 0; index < apps.Count; index++)
+        {
+            if (value.Contains(apps[index], StringComparison.OrdinalIgnoreCase))
                 return true;
-            }
         }
 
         return false;
@@ -311,8 +330,8 @@ internal static class GrabWindowNative
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassNameW(nint hWnd, StringBuilder lpClassName, int nMaxCount);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern int GetWindowTextW(nint hWnd, StringBuilder lpString, int nMaxCount);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int InternalGetWindowText(nint hWnd, StringBuilder lpString, int nMaxCount);
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(nint hWnd, out uint lpdwProcessId);

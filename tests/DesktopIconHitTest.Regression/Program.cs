@@ -21,6 +21,13 @@ internal static class Program
         }
 
         DoubleClickCases.Run();
+        Assert(TaskbarHitTest.IsBackgroundElement(50033, "Taskbar.TaskbarFrameAutomationPeer"), "taskbar background");
+        Assert(TaskbarHitTest.IsBackgroundElement(50021, "MSTaskListWClass"), "classic empty task list");
+        Assert(!TaskbarHitTest.IsBackgroundElement(50000, "Taskbar.TaskListButtonAutomationPeer"), "app button");
+        Assert(!TaskbarHitTest.IsBackgroundElement(50000, "ToggleButton"), "Start button");
+        Assert(!TaskbarHitTest.IsBackgroundElement(50033, "Windows.UI.Input.InputSite.WindowClass"), "tray pane");
+        Assert(!TaskbarHitTest.IsBackgroundElement(50000, "MSTaskListWClass"), "classic app button");
+        Console.WriteLine("PASS: taskbar background and controls.");
         if (args.Contains("--double-click-only"))
             return 0;
 

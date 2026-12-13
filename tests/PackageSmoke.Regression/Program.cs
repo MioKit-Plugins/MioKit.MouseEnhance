@@ -151,6 +151,7 @@ internal static class Program
             var settingsType = PluginType("Services.MouseEnhanceSettingsJsService");
             var settings = container.Resolve(settingsType, new TypedParameter(typeof(Window), null!),
                 new TypedParameter(pickerType, container.Resolve(pickerType)));
+            using var settingsLifetime = settings as IDisposable;
 
             var services = new ServiceCollection();
             services.AddSingleton(settingsType, settings);

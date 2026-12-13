@@ -7,7 +7,7 @@
   "author": "tinyisle",
   "icon": "Assets/icon.png",
   "assembly": "MioKit.MouseEnhance.dll",
-  "minSdkVersion": "1.3.1",
+  "minSdkVersion": "1.3.2",
   "minHostVersion": "1.2.3",
   "nugetDependents": []
 }

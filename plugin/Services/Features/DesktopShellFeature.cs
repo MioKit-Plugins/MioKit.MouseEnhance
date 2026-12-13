@@ -86,13 +86,16 @@ internal static class DesktopShellFeature
     }
 
     /// <summary>Schedule Show Desktop after the LL-hook returns.</summary>
-    public static void ScheduleToggleShowDesktop()
+    public static void ScheduleToggleShowDesktop(ScreenPoint point)
     {
         _ = Task.Run(async () =>
         {
             try
             {
                 await Task.Delay(HookDeferMs).ConfigureAwait(false);
+                if (!IsTaskbarArea(point) || !TaskbarHitTest.IsBackground(point))
+                    return;
+
                 QueueOnSta(static () =>
                 {
                     var type = Type.GetTypeFromProgID("Shell.Application")

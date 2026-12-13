@@ -194,6 +194,12 @@ internal sealed class FindMouseGestures
         }
     }
 
+    public void CancelCtrlTap()
+    {
+        lock (_sync)
+            ResetCtrlSequence();
+    }
+
     public void ResetSequences()
     {
         lock (_sync)

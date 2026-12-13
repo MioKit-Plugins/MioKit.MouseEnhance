@@ -11,6 +11,7 @@ public partial class MouseEnhanceConfigWindow : ShadWindow
     private const string PageAddress = "https://" + LocalHost + "/index.html";
     private MouseEnhancePlugin? _plugin;
     private ExcludeAppPicker? _picker;
+    private MouseEnhanceSettingsJsService? _general;
     private CursorWrapSettingsJsService? _cursorWrap;
     private ServiceProvider? _bridgeProvider;
     private Task? _initialization;
@@ -58,8 +59,9 @@ public partial class MouseEnhanceConfigWindow : ShadWindow
             _picker = context.Resolve<ExcludeAppPicker>();
             _cursorWrap = context.Resolve<CursorWrapSettingsJsService>();
             var services = new ServiceCollection();
-            services.AddSingleton(context.Resolve<MouseEnhanceSettingsJsService>(
-                new TypedParameter(typeof(Window), this), new TypedParameter(typeof(ExcludeAppPicker), _picker)));
+            _general = context.Resolve<MouseEnhanceSettingsJsService>(
+                new TypedParameter(typeof(Window), this), new TypedParameter(typeof(ExcludeAppPicker), _picker));
+            services.AddSingleton(_general);
             services.AddSingleton(context.Resolve<FindMouseSettingsJsService>());
             services.AddSingleton(_cursorWrap);
             _bridgeProvider = services.BuildServiceProvider();
@@ -82,6 +84,8 @@ public partial class MouseEnhanceConfigWindow : ShadWindow
     {
         _closed = true;
         _picker?.Cancel();
+        if (_general is IDisposable general)
+            general.Dispose();
         if (_cursorWrap is IDisposable cursorWrap)
             cursorWrap.Dispose();
         try

@@ -21,7 +21,7 @@ Windows 鼠标手势增强插件，运行于 [MioKit](https://github.com/MioKit)
 
 默认开启「滚轮调音量」与「拖动窗口」；桌面图标与任务栏手势默认关闭。
 
-在「寻找鼠标」页可启用全局手势、调整聚光灯外观或预览效果。寻找鼠标默认关闭，「预览效果」可直接使用。配置窗口加载本地 Vue 资源，需要 Microsoft Edge WebView2 Runtime 和支持 SDK 1.3.1 的 MioKit 宿主。
+在「寻找鼠标」页可启用全局手势、调整聚光灯外观或预览效果。寻找鼠标默认关闭，「预览效果」可直接使用。配置窗口加载本地 Vue 资源，需要 Microsoft Edge WebView2 Runtime 和支持 SDK 1.3.2 的 MioKit 宿主。
 
 「光标环绕」默认关闭。设置页可调整环绕方向、触发条件、拖动及单屏行为。若要使用快捷键，可在「启动光标环绕」和「停止光标环绕」各自的搜索结果菜单中选择「全局快捷键设置」。
 
@@ -53,7 +53,8 @@ Windows 鼠标手势增强插件，运行于 [MioKit](https://github.com/MioKit)
 - 全屏游戏或重度使用 `Alt` / `Win` 的应用，建议加入「排除修饰键」或「排除窗口」。
 - 双击桌面仅在空白处切换图标：Hook 返回后使用 MSAA `IAccessible.accHitTest` 检测，再向 `SHELLDLL_DefView` 异步发送 `WM_COMMAND 0x7402`。检测失败时不切换；图标隐藏时允许再次双击显示。
 - 不可直接把本进程的 `LVHITTESTINFO` 指针通过 `LVM_HITTEST` 发送给 Explorer：`WM_USER` 及以上消息不自动封送指针，会造成 Explorer 访问无效内存、黑屏和重启，移出 Hook 或延时不能修复。参见 [SendMessage 文档](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendmessagea) 和 [MSAA 命中测试文档](https://learn.microsoft.com/en-us/windows/win32/api/oleacc/nf-oleacc-iaccessible-acchittest)。
-- 双击任务栏同样延后调用 Shell `ToggleDesktop`。
+- 双击任务栏时保留原始点击，在后台通过 UI Automation 命中测试确认空白区域后再调用 Shell `ToggleDesktop`。应用按钮、通知区域及无法识别的控件不会触发切换。
+- 排除列表按进程路径和系统保存的窗口标题匹配，忽略大小写。通过搜索或热键启停窗口拖动时，已打开的设置页会同步更新开关并保留排除列表草稿。
 
 ## 开发与打包
 

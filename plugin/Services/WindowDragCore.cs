@@ -50,7 +50,7 @@ internal sealed class WindowDragCore
                 // Down events already suppressed still own their matching physical releases.
                 if (_interaction.Phase != InteractionPhase.Idle)
                     MarkButtonUpForSwallow(_interaction.Button);
-                if (_modifierSession.Absorbed && !_modifierSession.ReplayedDown)
+                if (_modifierSession.Absorbed)
                     _swallowModifierUps.Add(_modifierSession.Key.Vk);
 
                 ClearInputStateUnlocked();
@@ -157,13 +157,15 @@ internal sealed class WindowDragCore
             if (HasModifierSession() &&
                 !IsModifierKey(vk, _modifierSession.Modifier) &&
                 _modifierSession.Absorbed &&
-                !_modifierSession.Consumed &&
-                !_modifierSession.ReplayedDown)
+                !_modifierSession.Consumed)
             {
-                _injector.TryReplayModifier(_modifierSession.Key, ModifierReplay.DownOnly);
-                _modifierSession.Absorbed = false;
-                _modifierSession.Pressed = false;
-                _modifierSession.ReplayedDown = true;
+                // A keyboard chord takes over this hold. Finish a suppressed click before
+                // forwarding the chord and keep tracking the physical modifier until key up.
+                _modifierSession.Disposition = ModifierHoldDisposition.Passthrough;
+                if (_interaction.Phase == InteractionPhase.Pending)
+                    FinishPendingBeforeButtonUp();
+                else
+                    ReplayModifierDown();
             }
 
             TrackHeldNonModifierKey(vk, isDown: true);
@@ -171,9 +173,8 @@ internal sealed class WindowDragCore
             if (!IsModifierKey(vk, _settings.ModifierKey) || HasModifierSession())
                 return HookDisposition.Chain;
 
-            var foreground = GrabWindowNative.GetForegroundRoot();
-            if (foreground != 0 &&
-                GrabWindowNative.MatchesExcludedApps(foreground, _settings.ModifierExcludedApps))
+            if (_settings.ModifierExcludedApps.Count != 0 &&
+                GrabWindowNative.MatchesExcludedApps(GrabWindowNative.GetForegroundRoot(), _settings.ModifierExcludedApps))
             {
                 return HookDisposition.Chain;
             }
@@ -288,9 +289,9 @@ internal sealed class WindowDragCore
                         _interaction.WindowRect.Bottom + dy);
                     GrabWindowNative.MoveWindow(_interaction.Target, finalRect);
                 }
-                else
+                else if (point != _interaction.LastPoint)
                 {
-                    GrabWindowNative.MoveResizeWindow(_interaction.Target, _interaction.WindowRect);
+                    HandleDragResizeUnlocked(point);
                 }
 
                 StopInteractionUnlocked();
@@ -387,9 +388,7 @@ internal sealed class WindowDragCore
         if (window == 0)
             return default;
 
-        if (GrabWindowNative.IsSystemClass(window) ||
-            GrabWindowNative.IsShellExperienceExcluded(window) ||
-            GrabWindowNative.MatchesExcludedApps(window, _settings.ExcludedApps))
+        if (GrabWindowNative.IsExcludedTarget(window, _settings.ExcludedApps))
         {
             return new ActionTarget(window, TargetEligibility.Excluded);
         }
@@ -414,6 +413,7 @@ internal sealed class WindowDragCore
             MarkButtonUpForSwallow(_interaction.Button);
 
         _interaction.Phase = InteractionPhase.Active;
+        _lastMoveTick = 0;
         _interaction.Action = action;
         _interaction.Button = button;
         _interaction.Target = hwnd;
@@ -585,7 +585,7 @@ internal sealed class WindowDragCore
     {
         var cx = (rc.Left + rc.Right) / 2;
         var cy = (rc.Top + rc.Bottom) / 2;
-        (int X, int Y, ResizeHandle H)[] handles =
+        ReadOnlySpan<(int X, int Y, ResizeHandle H)> handles =
         [
             (rc.Left, rc.Top, ResizeHandle.TopLeft),
             (cx, rc.Top, ResizeHandle.Top),
@@ -617,19 +617,20 @@ internal sealed class WindowDragCore
     private HookDisposition EnterModifierPassthroughUnlocked(MouseButtonKind button, bool latchHold)
     {
         var disposition = HookDisposition.Chain;
-        if (_modifierSession.Absorbed && !_modifierSession.ReplayedDown)
+        if (_modifierSession.Absorbed)
         {
-            if (_injector.TryReplayModifierThenClick(_modifierSession.Key, button))
-            {
-                _modifierSession.ReplayedDown = true;
-                _modifierSession.Absorbed = false;
-                disposition = HookDisposition.Swallow;
-            }
-            else
+            var replay = _injector.ReplayModifierThenClick(_modifierSession.Key, button);
+            if (replay == PassthroughReplay.Failed)
             {
                 MarkButtonUpForSwallow(button);
-                disposition = HookDisposition.Swallow;
+                _modifierSession.Consumed = true;
             }
+            else
+                _modifierSession.Absorbed = false;
+
+            // If only the modifier was sent, the physical button down must still pass.
+            if (replay != PassthroughReplay.ModifierOnly)
+                disposition = HookDisposition.Swallow;
         }
 
         if (latchHold)
@@ -638,16 +639,33 @@ internal sealed class WindowDragCore
         return disposition;
     }
 
-    private void ReplayPendingClickUnlocked(MouseButtonKind button)
+    private bool ReplayModifierDown()
     {
-        if (_modifierSession.Absorbed && !_modifierSession.ReplayedDown)
+        if (!_modifierSession.Absorbed)
+            return true;
+
+        if (!_injector.TryReplayModifier(_modifierSession.Key, ModifierReplay.DownOnly))
         {
-            _modifierSession.ReplayedDown = true;
-            _injector.TryReplayModifier(_modifierSession.Key, ModifierReplay.DownOnly);
+            _modifierSession.Consumed = true;
+            return false;
         }
 
-        _injector.TryReplayClick(button, down: true);
-        _injector.TryReplayClick(button, down: false);
+        _modifierSession.Absorbed = false;
+        return true;
+    }
+
+    private void ReplayPendingClickUnlocked(MouseButtonKind button)
+    {
+        if (ReplayModifierDown() && _injector.TryReplayClick(button, down: true))
+            _injector.TryReplayClick(button, down: false);
+    }
+
+    private void FinishPendingBeforeButtonUp()
+    {
+        var button = _interaction.Button;
+        StopInteractionUnlocked();
+        ReplayPendingClickUnlocked(button);
+        MarkButtonUpForSwallow(button);
     }
 
     private HookDisposition ReleaseModifierSessionUnlocked()
@@ -658,10 +676,7 @@ internal sealed class WindowDragCore
 
         if (wasPending)
         {
-            var button = _interaction.Button;
-            StopInteractionUnlocked();
-            ReplayPendingClickUnlocked(button);
-            MarkButtonUpForSwallow(button);
+            FinishPendingBeforeButtonUp();
         }
         else if (wasDragging)
         {
@@ -671,15 +686,9 @@ internal sealed class WindowDragCore
 
         if (_modifierSession.Absorbed)
         {
-            if (wasDragging || _modifierSession.Consumed)
-            {
-                disposition = HookDisposition.Swallow;
-            }
-            else if (!_modifierSession.ReplayedDown)
-            {
+            if (!wasDragging && !_modifierSession.Consumed)
                 _injector.TryReplayModifier(_modifierSession.Key, ModifierReplay.DownAndUp);
-                disposition = HookDisposition.Swallow;
-            }
+            disposition = HookDisposition.Swallow;
         }
 
         _modifierSession.Reset();
@@ -712,7 +721,7 @@ internal sealed class WindowDragCore
         _modifierSession.Pressed &&
         _modifierSession.Disposition != ModifierHoldDisposition.Passthrough;
 
-    private bool HasModifierSession() => _modifierSession.Pressed || _modifierSession.Absorbed;
+    private bool HasModifierSession() => _modifierSession.Pressed;
 
     private bool HasConflictingInput(MouseEnhanceModifier modifier)
     {

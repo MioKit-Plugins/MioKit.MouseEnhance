@@ -57,6 +57,6 @@ public class MouseEnhanceRegister : RegisterBase<MouseEnhanceRegister>
             .SingleInstance();
 
         builder.RegisterType<ExcludeAppPicker>();
-        builder.RegisterType<MouseEnhanceSettingsJsService>();
+        builder.RegisterType<MouseEnhanceSettingsJsService>().ExternallyOwned();
     }
 }

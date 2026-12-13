@@ -35,6 +35,16 @@ internal sealed class CursorWrapController
         get { lock (_sync) return _active; }
     }
 
+    public CursorWrapSettings? MovementSettings
+    {
+        get
+        {
+            lock (_sync)
+                return _active && _monitors.Length > (_settings.DisableForSingleMonitor ? 1 : 0)
+                    ? _settings : null;
+        }
+    }
+
     public (CursorWrapSettings Settings, bool IsActive) ReadState()
     {
         lock (_sync)

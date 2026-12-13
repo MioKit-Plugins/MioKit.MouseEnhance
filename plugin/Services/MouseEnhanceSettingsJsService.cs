@@ -1,35 +1,67 @@
 using System.Text.Json;
+using Avalonia.Threading;
 using MioKit.Webview2.Core;
 using MouseEnhance.Models;
 
 namespace MouseEnhance.Services;
 
 [JsService("MouseEnhanceSettings")]
-internal sealed class MouseEnhanceSettingsJsService(
-    MouseEnhancePlugin plugin,
-    MouseEnhanceService service,
-    ExcludeAppPicker picker,
-    Window owner)
+internal sealed class MouseEnhanceSettingsJsService : IDisposable
 {
-    public event EventHandler<AppPickTarget>? PickTargetChanged;
+    private readonly MouseEnhancePlugin _plugin;
+    private readonly MouseEnhanceService _service;
+    private readonly ExcludeAppPicker _picker;
+    private readonly Window _owner;
+    private bool _disposed;
 
-    public MouseEnhanceSettingsSnapshot Load() => service.WithSettingsLock(ReadSnapshot);
+    public MouseEnhanceSettingsJsService(MouseEnhancePlugin plugin, MouseEnhanceService service,
+        ExcludeAppPicker picker, Window owner)
+    {
+        _plugin = plugin;
+        _service = service;
+        _picker = picker;
+        _owner = owner;
+        _service.WindowDragEnabledChanged += OnWindowDragEnabledChanged;
+    }
+
+    public event EventHandler<AppPickTarget>? PickTargetChanged;
+    public event EventHandler<bool>? WindowDragEnabledChanged;
+
+    private void OnWindowDragEnabledChanged(object? sender, EventArgs args)
+    {
+        if (WindowDragEnabledChanged is null)
+            return;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+                WindowDragEnabledChanged?.Invoke(this, _service.IsWindowDragEnabled);
+        });
+    }
+
+    void IDisposable.Dispose()
+    {
+        _disposed = true;
+        _service.WindowDragEnabledChanged -= OnWindowDragEnabledChanged;
+    }
+
+    public MouseEnhanceSettingsSnapshot Load() => _service.WithSettingsLock(ReadSnapshot);
 
     private MouseEnhanceSettingsSnapshot ReadSnapshot() => new(
-        service.IsWindowDragEnabled,
-        plugin.GetVolumeScrollEnabled() != false,
-        plugin.GetDesktopIconsToggleEnabled() == true,
-        plugin.GetTaskbarShowDesktopEnabled() == true,
-        plugin.GetActivationModifier() == MouseEnhanceModifier.Win ? "win" : "alt",
-        plugin.GetRightClickResizeEnabled() != false,
-        plugin.GetPreventAltWindowMenu() != false,
-        plugin.GetExcludedApps() ?? string.Empty,
-        plugin.GetModifierExcludedApps() ?? string.Empty);
+        _service.IsWindowDragEnabled,
+        _plugin.GetVolumeScrollEnabled() != false,
+        _plugin.GetDesktopIconsToggleEnabled() == true,
+        _plugin.GetTaskbarShowDesktopEnabled() == true,
+        _plugin.GetActivationModifier() == MouseEnhanceModifier.Win ? "win" : "alt",
+        _plugin.GetRightClickResizeEnabled() != false,
+        _plugin.GetPreventAltWindowMenu() != false,
+        _plugin.GetExcludedApps() ?? string.Empty,
+        _plugin.GetModifierExcludedApps() ?? string.Empty);
 
     public MouseEnhanceSettingsSnapshot Save(string field, string valueJson)
     {
         using var document = ParseValue(valueJson);
-        return service.WithSettingsLock(() => SaveValue(field, document.RootElement));
+        return _service.WithSettingsLock(() => SaveValue(field, document.RootElement));
     }
 
     private MouseEnhanceSettingsSnapshot SaveValue(string field, JsonElement value)
@@ -38,33 +70,33 @@ internal sealed class MouseEnhanceSettingsJsService(
         {
             case "windowDragEnabled":
                 if (ReadBoolean(value))
-                    service.EnableWindowDrag();
+                    _service.EnableWindowDrag();
                 else
-                    service.DisableWindowDrag();
+                    _service.DisableWindowDrag();
                 return ReadSnapshot();
             case "volumeScrollEnabled":
-                plugin.SetVolumeScrollEnabled(ReadBoolean(value));
+                _plugin.SetVolumeScrollEnabled(ReadBoolean(value));
                 break;
             case "desktopIconsToggleEnabled":
-                plugin.SetDesktopIconsToggleEnabled(ReadBoolean(value));
+                _plugin.SetDesktopIconsToggleEnabled(ReadBoolean(value));
                 break;
             case "taskbarShowDesktopEnabled":
-                plugin.SetTaskbarShowDesktopEnabled(ReadBoolean(value));
+                _plugin.SetTaskbarShowDesktopEnabled(ReadBoolean(value));
                 break;
             case "activationModifier":
-                plugin.SetActivationModifier(ReadModifier(value));
+                _plugin.SetActivationModifier(ReadModifier(value));
                 break;
             case "rightClickResizeEnabled":
-                plugin.SetRightClickResizeEnabled(ReadBoolean(value));
+                _plugin.SetRightClickResizeEnabled(ReadBoolean(value));
                 break;
             case "preventAltWindowMenu":
-                plugin.SetPreventAltWindowMenu(ReadBoolean(value));
+                _plugin.SetPreventAltWindowMenu(ReadBoolean(value));
                 break;
             default:
                 throw new ArgumentException("未知的鼠标增强设置。", nameof(field));
         }
 
-        service.ReloadSettingsFromPlugin();
+        _service.ReloadSettingsFromPlugin();
         return ReadSnapshot();
     }
 
@@ -73,19 +105,19 @@ internal sealed class MouseEnhanceSettingsJsService(
         var excluded = NormalizeLines(excludedApps);
         var modifierExcluded = NormalizeLines(modifierExcludedApps);
 
-        return service.WithSettingsLock(() =>
+        return _service.WithSettingsLock(() =>
         {
-            plugin.SetExcludedApps(excluded);
-            plugin.SetModifierExcludedApps(modifierExcluded);
-            service.ReloadSettingsFromPlugin();
+            _plugin.SetExcludedApps(excluded);
+            _plugin.SetModifierExcludedApps(modifierExcluded);
+            _service.ReloadSettingsFromPlugin();
             return ReadSnapshot();
         });
     }
 
-    public Task<string?> PickApplication(int requestId) => picker.PickAsync(owner, requestId, process =>
+    public Task<string?> PickApplication(int requestId) => _picker.PickAsync(_owner, requestId, process =>
         PickTargetChanged?.Invoke(this, new AppPickTarget(requestId, process)));
 
-    public void CancelPick(int requestId) => picker.Cancel(requestId);
+    public void CancelPick(int requestId) => _picker.Cancel(requestId);
 
     private static JsonDocument ParseValue(string? valueJson)
     {

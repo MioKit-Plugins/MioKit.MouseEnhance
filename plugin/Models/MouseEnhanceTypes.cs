@@ -110,8 +110,8 @@ internal sealed class ModifierSession
     public ModifierHoldDisposition Disposition { get; set; } = ModifierHoldDisposition.Undecided;
     public CapturedKey Key { get; set; }
     public bool Pressed { get; set; }
+    // True only while Windows has not received this physical hold's key down.
     public bool Absorbed { get; set; }
-    public bool ReplayedDown { get; set; }
     public bool Consumed { get; set; }
 
     public void Reset()
@@ -121,7 +121,6 @@ internal sealed class ModifierSession
         Key = default;
         Pressed = false;
         Absorbed = false;
-        ReplayedDown = false;
         Consumed = false;
     }
 }
